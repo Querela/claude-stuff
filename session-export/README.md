@@ -1,0 +1,80 @@
+# Claude Code session export
+
+A Claude Code hook that saves every session log into the project it belongs to, so prompts and solutions stay with the code.
+
+After each Claude turn and at the end of a session, it writes two files to `<project>/.ai/sessions/`:
+
+- `<date>_<time>_<session>.jsonl` is the complete raw log, copied from `~/.claude/projects/`.
+- `<date>_<time>_<session>.md` is a readable version of that log.
+
+The files are overwritten on each run, so they always hold the latest state of the session. Sessions started in `$HOME` or `/` are skipped.
+
+## The Markdown file
+
+For each turn, the file shows:
+
+- **The prompt.** IDE notes, task notifications and context-compaction summaries are shortened or folded away.
+- **The answer:** Claude's text after its last tool call, with a summary line below it:
+
+  `⏱ 0m 54s · 🔧 6 tool calls · 💭 7 thinking · 🪙 5 134 output tokens (≈ 0,0946€) · 💶 ≈ 1,2762€ total`
+- **Work log** (collapsible): the text between tool calls and one line per tool call.
+- **Files** (collapsible): a table of the files that were read (R), written (W) or executed (X).
+  - **✓** means Claude used a file tool (Read, Write, Edit). This is exact.
+  - **≈** means the access was inferred from a shell command (`cat`, `sed -i`, `>`, `cp`, `python script.py`, …). This is a heuristic: it can miss files (for example inside heredocs or commands built from variables) or list wrong ones.
+
+A statistics section closes the file:
+
+- Number of turns, time span, models, tool calls, thinking blocks and API errors
+- Token usage with the estimated cost of each category
+- A per-model table, shown only when the session used more than one model
+- Calls per tool
+- A table with one row per turn
+- All files touched
+
+**About the costs:** they are estimated from Anthropic's list prices for the API, for the raw tokens in the log. They show what the same requests would cost on the API, not what a subscription is billed. Prices are in USD and converted to EUR at a fixed rate.
+
+## Setup
+
+You need Python 3.8 or newer. The script uses only the standard library.
+
+1. Copy the script, or symlink it so that changes made in this repo take effect right away:
+
+   ```bash
+   mkdir -p ~/.claude/hooks
+   ln -s "$PWD/export-session.py" ~/.claude/hooks/export-session.py   # or: cp
+   ```
+
+2. Add the `hooks` block from [settings.example.json](settings.example.json) to `~/.claude/settings.json`. If that file already has hooks, merge the `Stop` and `SessionEnd` entries into them.
+3. In Claude Code, open `/hooks` once, or restart Claude Code, so the configuration is reloaded.
+
+The example calls `/usr/bin/python3` directly, so that an active virtualenv's `python3` isn't used instead.
+
+The `.jsonl` contains everything from the session, including local paths and anything that showed up in tool output. To commit only the Markdown, add this to the project's `.gitignore`:
+
+```gitignore
+.ai/**/*.jsonl
+```
+
+## Manual use
+
+```bash
+/usr/bin/python3 export-session.py [--full] [--commands] [--usd-per-eur RATE] <log.jsonl> [out.md]
+```
+
+Without `out.md`, the output is written next to the `.jsonl`.
+
+| Option | Default | Effect |
+|---|---|---|
+| `--full` | off | Work log with each tool call's input and output (cut at 1,500 characters) and any visible thinking |
+| `--commands` | off | Also list the executed shell commands below the file table |
+| `--usd-per-eur RATE` | `1.0855` | Exchange rate for the cost estimate |
+
+The same options work in hook mode. Append them to the hook `command` in `settings.json`, for example `… export-session.py --full`.
+
+## Maintenance
+
+These constants are at the top of `export-session.py`:
+
+- `PRICES` holds the USD price per million tokens for input, output and cache reads, matched by the longest model-ID prefix. Add new models here; responses from unknown models are left out of the cost, with a note.
+- `USD_PER_EUR` is the default exchange rate (the ECB reference rate on 2026-12-10).
+- `OUT_LIMIT` and `IN_LIMIT` set how much tool output and input `--full` shows.
