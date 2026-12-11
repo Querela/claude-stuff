@@ -13,6 +13,10 @@ Options (also usable in hook mode, e.g. in the hook command in settings.json):
   --full       work log with each tool call's input and output (default: one line per tool call)
   --commands   also list the executed shell commands below the file table (default: off)
   --usd-per-eur RATE   exchange rate for the cost estimate (default: USD_PER_EUR below)
+  --mask       replace private path prefixes in the Markdown with <masked> (for publishing): $HOME and
+               the project's parent folder, e.g. /home/me/work/proj/x.py -> <masked>/proj/x.py
+  --mask-path PATH     also mask this prefix (repeatable; implies --mask), e.g. ~/work
+  --mask-as TEXT       replacement text (default: <masked>)
 
 Costs are estimates at Anthropic's list API prices (USD, converted to EUR) for the raw tokens in the
 log: what the same requests would cost on the API, not what a subscription is billed.
@@ -36,6 +40,7 @@ READ_TOOLS = {"Read": "file_path", "NotebookRead": "notebook_path", "Grep": "pat
 WRITE_TOOLS = {"Write": "file_path", "Edit": "file_path", "MultiEdit": "file_path", "NotebookEdit": "notebook_path"}
 EXEC_TOOLS = {"Bash", "PowerShell"}
 OPTS = {"full": False, "commands": False}
+MASK = {"on": False, "paths": [], "as": "<masked>"}   # --mask, --mask-path, --mask-as
 
 # ---- pricing (USD per million tokens): input, output, cache read. Longest matching prefix wins.
 # Cache writes: 1.25x input (5-minute TTL), 2x input (1-hour TTL). Fast mode: 2x everything.
@@ -752,7 +757,47 @@ def render_stats(turns, agents=()):
     return md
 
 
+def path_masker(project):
+    """Text -> text with private path prefixes replaced by MASK["as"]; identity if masking is off.
+
+    Masked prefixes: $HOME, the project's parent folder and every --mask-path, longest first. Each is
+    masked in three spellings: absolute (/home/me/work), from home (~/work; a bare ~ stays) and dashed
+    as in Claude's folder names (/tmp/claude-1000/-home-me-work-proj)."""
+    if not MASK["on"]:
+        return lambda text: text
+    home = os.path.normpath(os.path.expanduser("~"))
+    prefixes = {home} | {os.path.normpath(os.path.abspath(os.path.expanduser(p))) for p in MASK["paths"]}
+    if project and os.path.dirname(os.path.normpath(project)) != "/":
+        prefixes.add(os.path.dirname(os.path.normpath(project)))
+    rules = []
+    for p in sorted(prefixes - {"/"}, key=len, reverse=True):
+        end = r"(?![\w.-])"
+        rules.append(re.compile(re.escape(p) + end))
+        if p.startswith(home + "/"):
+            rules.append(re.compile(r"(?<![\w.-])~" + re.escape(p[len(home):]) + end))
+        rules.append(re.compile(r"(?<=-)" + re.escape(re.sub(r"[^A-Za-z0-9]", "-", p).lstrip("-")) + r"(?=-|$)"))
+    def mask(text):
+        for r in rules:
+            text = r.sub(lambda _m: MASK["as"], text)
+        return text
+    return mask
+
+
+def project_of(src):
+    """<project>/.ai/sessions/x.jsonl -> <project>, if the session ran there (and wasn't just copied there)."""
+    d = os.path.dirname(os.path.abspath(src))
+    if os.path.basename(d) != "sessions" or os.path.basename(os.path.dirname(d)) != ".ai":
+        return None
+    root = os.path.dirname(os.path.dirname(d))
+    for line in open(src, encoding="utf-8"):
+        m = re.search(r'"cwd":"([^"]*)"', line)
+        if m:
+            return root if (m.group(1) + "/").startswith(root + "/") else None
+    return None
+
+
 def render(src, out, project=None, sidecar=None):
+    project = project or project_of(src)
     ROOT["path"] = project or ""
     head, turns, cwd = parse(src)
     sid = (head or {}).get("sessionId", "unknown")
@@ -767,7 +812,7 @@ def render(src, out, project=None, sidecar=None):
     if turns:
         md += render_stats(turns, agents)
     with open(out, "w", encoding="utf-8") as f:
-        f.write("\n".join(md))
+        f.write(path_masker(project)("\n".join(md)))
 
 
 # ---------------------------------------------------------------- entry points
@@ -816,8 +861,12 @@ if __name__ == "__main__":
     ap.add_argument("--full", action="store_true", help="work log with tool input/output and thinking")
     ap.add_argument("--commands", action="store_true", help="list executed shell commands below the file table")
     ap.add_argument("--usd-per-eur", type=float, default=USD_PER_EUR, help=f"exchange rate (default {USD_PER_EUR})")
+    ap.add_argument("--mask", action="store_true", help="mask private path prefixes ($HOME, project parent) in the Markdown")
+    ap.add_argument("--mask-path", action="append", default=[], metavar="PATH", help="another prefix to mask (repeatable; implies --mask)")
+    ap.add_argument("--mask-as", default=MASK["as"], metavar="TEXT", help=f"replacement text (default {MASK['as']})")
     a = ap.parse_args()
     OPTS.update(full=a.full, commands=a.commands)
+    MASK.update(on=a.mask or bool(a.mask_path), paths=a.mask_path, **{"as": a.mask_as})
     USD_PER_EUR = a.usd_per_eur
     if a.src:
         render(a.src, a.out or os.path.splitext(a.src)[0] + ".md")

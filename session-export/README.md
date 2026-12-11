@@ -82,8 +82,36 @@ Without `out.md`, the output is written next to the `.jsonl`. Subagent logs are 
 | `--full` | off | Work log with each tool call's input and output (cut at 1,500 characters) and any visible thinking |
 | `--commands` | off | Also list the executed shell commands below the file table |
 | `--usd-per-eur RATE` | `1.0855` | Exchange rate for the cost estimate |
+| `--mask` | off | Mask private path prefixes in the Markdown (see below) |
+| `--mask-path PATH` | – | Another prefix to mask; repeatable, implies `--mask` |
+| `--mask-as TEXT` | `<masked>` | Replacement text |
 
 The same options work in hook mode. Append them to the hook `command` in `settings.json`, for example `… export-session.py --full`.
+
+### Masking paths for publishing
+
+Absolute paths show your user name and folder layout. With `--mask`, the Markdown replaces these prefixes with `<masked>`:
+
+- your home folder (`$HOME`)
+- the folder that contains the project
+- each `--mask-path`
+
+The longest matching prefix wins, so the last folder before the project stays readable. For example, with the project `/home/me/work/app`:
+
+| In the log | In the Markdown |
+|---|---|
+| `/home/me/work/app/src/main.py` | `<masked>/app/src/main.py` |
+| `/home/me/.config/foo.toml` | `<masked>/.config/foo.toml` |
+| `/tmp/claude-1000/-home-me-work-app/…/scratchpad/x.md` | `/tmp/claude-1000/-<masked>-app/…/scratchpad/x.md` |
+| `~/work/other/notes.md` | `<masked>/other/notes.md` (`~/` on its own stays) |
+
+If your projects live in several folders, name each of them so that every project keeps its own name, for example in all five hook commands:
+
+```
+/usr/bin/python3 ~/.claude/hooks/export-session.py --mask-path ~/work --mask-path ~/private
+```
+
+Only the Markdown is masked. The `.jsonl` files stay unchanged, so they can be rendered again; keep them out of anything you publish (see the `.gitignore` above). Masking only covers paths: with `--full`, tool output can still show your user name in other places, for example in the owner column of `ls -l`.
 
 ## Maintenance
 
