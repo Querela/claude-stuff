@@ -200,7 +200,7 @@ def new_turn(e):
         prompt = ("_🗜 Context was compacted; Claude continues from a summary._\n\n"
                   "<details><summary>Compaction summary</summary>\n\n" + prompt + "\n\n</details>")
     return {"ts": e.get("timestamp", ""), "end": e.get("timestamp", ""), "prompt": prompt, "items": [],
-            "tools": OrderedDict(), "usage": {}, "thinking": 0, "files": OrderedDict(), "errors": [], "failed": "",
+            "tools": OrderedDict(), "usage": {}, "thinking": 0, "files": OrderedDict(), "errors": [], "failed": "", "failed_code": "",
             "launches": []}
 
 
@@ -337,6 +337,21 @@ def shell_files(cmd, cwd):
     return found
 
 
+def fatal_reason(e):
+    """(code, message) of an API error that ended a turn or subagent, e.g. ("usage_limit_reached", "You've hit …")."""
+    text = result_text((e.get("message") or {}).get("content")).strip()
+    return str(e.get("apiError") or e.get("error") or "error"), text
+
+
+def retry_reason(e):
+    """Short reason of a retried API error (system/api_error record), e.g. "Connection error (ECONNREFUSED)"."""
+    er = e.get("error")
+    if not isinstance(er, dict):
+        return str(er or "error")[:80]
+    code = (er.get("connection") or {}).get("code") or (f"HTTP {er['status']}" if er.get("status") else "")
+    return (er.get("message") or "error").rstrip(".") + (f" ({code})" if code else "")
+
+
 def note_launch(turn, call, tur):
     """Remember which workflow run or subagent a Workflow/Agent/Task call started."""
     if call["name"] not in ("Workflow", "Agent", "Task"):
@@ -377,8 +392,8 @@ def parse(src):
         if e.get("timestamp") and t in ("user", "assistant", "system", "attachment") and e.get("subtype") != "stop_hook_summary":
             cur["end"] = e["timestamp"]
         if t == "assistant" and e.get("isApiErrorMessage") and not e.get("isSidechain"):
-            text = result_text((e.get("message") or {}).get("content")).strip()
-            cur["failed"] = f"{e.get('apiError') or e.get('error') or 'error'}: {text}".strip()
+            code, text = fatal_reason(e)
+            cur["failed"], cur["failed_code"] = f"{code}: {text}".strip(), code
             continue
         if t == "assistant":
             msg = e.get("message", {})
@@ -416,7 +431,7 @@ def parse(src):
                     call["error"] = bool(x.get("is_error"))
                     note_launch(cur, call, e.get("toolUseResult"))
         elif t == "system" and e.get("subtype") == "api_error":
-            cur["errors"].append(e.get("timestamp", ""))
+            cur["errors"].append(retry_reason(e))
     return head, turns, cwd
 
 
@@ -443,7 +458,7 @@ def read_json(path):
 
 def parse_agent(path):
     a = {"id": os.path.basename(path)[6:-6], "usage": {}, "tools": Counter(), "tool_errors": 0,
-         "start": "", "end": "", "failed": "", "finished": False, "meta": read_json(path[:-6] + ".meta.json")}
+         "start": "", "end": "", "failed": "", "failed_msg": "", "retries": [], "finished": False, "meta": read_json(path[:-6] + ".meta.json")}
     for line in open(path, encoding="utf-8"):
         try:
             e = json.loads(line)
@@ -455,15 +470,17 @@ def parse_agent(path):
         msg = e.get("message") or {}
         if e.get("type") == "assistant":
             if e.get("isApiErrorMessage") or e.get("apiError"):
-                a["failed"] = str(e.get("apiError") or e.get("error") or "error")
+                a["failed"], a["failed_msg"] = fatal_reason(e)
                 continue
-            a["failed"] = ""   # a later successful response means the agent recovered
+            a["failed"] = a["failed_msg"] = ""   # a later successful response means the agent recovered
             a["finished"] = msg.get("stop_reason") == "end_turn"
             if msg.get("usage") and msg.get("id") and msg.get("model") != "<synthetic>":
                 a["usage"][(True, msg["id"])] = (msg.get("model", "?"), msg["usage"])
             for c in msg.get("content") or []:
                 if c.get("type") == "tool_use":
                     a["tools"][c.get("name", "?")] += 1
+        elif e.get("type") == "system" and e.get("subtype") == "api_error":
+            a["retries"].append(retry_reason(e))
         elif e.get("type") == "user" and isinstance(msg.get("content"), list):
             a["tool_errors"] += sum(1 for x in msg["content"] if x.get("type") == "tool_result" and x.get("is_error"))
     return a
@@ -493,7 +510,7 @@ def parse_subagents(sidecar, turns):
                       "done" if not busy else
                       "stopped" if run.get("status") in ("killed", "failed", "cancelled") else "running")
         if a["failed"] == "" and prog.get("error"):
-            a["failed"] = prog["error"]
+            a["failed"], a["failed_msg"] = "workflow error", prog["error"]
         key = ("wf", a["run"]) if a["run"] else ("agent", a["id"])
         turn = launched.get(key)
         if turn is None:
@@ -551,6 +568,10 @@ def render_files(files):
     return "\n".join(rows)
 
 
+def group_anchor(a):
+    return f"run-{a['run']}" if a["run"] else f"agents-turn-{a['turn'] + 1}"
+
+
 def subagent_note(agents):
     if not agents:
         return ""
@@ -558,7 +579,8 @@ def subagent_note(agents):
     runs = len({a["run"] for a in agents if a["run"]})
     failed = sum(a["state"] == "error" for a in agents)
     return (f"🤖 {len(agents)} subagent{'s' if len(agents) != 1 else ''}" + (f" in {runs} workflow run{'s' if runs != 1 else ''}" if runs else "")
-            + f" (≈ {fmt_eur(s['$total'])}" + (f", {failed} ended by API error" if failed else "") + ", see Subagents)")
+            + f" (≈ {fmt_eur(s['$total'])}" + (f", {failed} ended by API error" if failed else "")
+            + f", see [Subagents](#{group_anchor(agents[0])}))")
 
 
 def render_turn(n, turn):
@@ -567,15 +589,15 @@ def render_turn(n, turn):
     s = usage_sum(turn["usage"].values())
     start, end = parse_ts(turn["ts"]), parse_ts(turn["end"])
     ts = turn["ts"][:16].replace("T", " ")
-    md = [f"## 🧑 Turn {n} · {ts} UTC", "", turn["prompt"], ""]
+    md = [f'<a id="turn-{n}"></a>', "", f"## 🧑 Turn {n} · {ts} UTC", "", turn["prompt"], ""]
 
     meta = [f"⏱ {fmt_dur((end - start).total_seconds())}" if start and end else "",
             f"🔧 {len(calls)} tool calls" if calls else "", f"💭 {turn['thinking']} thinking" if turn["thinking"] else "",
             f"🪙 {fmt_n(s['output'])} output tokens (≈ {fmt_eur(s['$output'])})" if s["calls"] else "",
             f"💶 ≈ {fmt_eur(s['$total'])} total" if s["calls"] else "",
             subagent_note(turn.get("subagents")),
-            f"⚠️ {len(turn['errors'])} API retries" if turn["errors"] else "",
-            "⛔ ended by API error" if turn["failed"] else ""]
+            f"[⚠️ {len(turn['errors'])} API retries](#api-errors)" if turn["errors"] else "",
+            "[⛔ ended by API error](#api-errors)" if turn["failed"] else ""]
     if turn["failed"]:
         answer = answer + [f"> ⛔ **The turn ended with an API error** ({html.escape(turn['failed'], quote=False)})"]
     md += ["### 🤖 Answer", "", "\n\n".join(answer) if answer else "_(no final text answer)_", "",
@@ -633,7 +655,7 @@ def render_subagents(agents):
     for a in agents:
         runs.setdefault((a["turn"], a["run"]), []).append(a)
     n_runs = sum(1 for _, r in runs if r)
-    md = ["## 🤖 Subagents", "",
+    md = ['<a id="subagents"></a>', "", "## 🤖 Subagents", "",
           f"{len(agents)} subagent{'s' if len(agents) != 1 else ''}" + (f" in {n_runs} workflow run{'s' if n_runs != 1 else ''}" if n_runs else "")
           + f": {fmt_n(tot['calls'])} API responses, {fmt_n(sum(sum(a['tools'].values()) for a in agents))} tool calls, "
           f"{fmt_n(tot['output'])} output tokens, ≈ {fmt_eur(tot['$total'])}. "
@@ -643,17 +665,17 @@ def render_subagents(agents):
         info = group[0]["run_info"]
         start = min(a["start"] for a in group if a["start"]) if any(a["start"] for a in group) else ""
         if run:
-            title = f"### Workflow `{info.get('workflowName') or run}` · Turn {turn + 1}"
+            title = f"### Workflow `{info.get('workflowName') or run}` · [Turn {turn + 1}](#turn-{turn + 1})"
             dur = info.get("durationMs")
             info = dict(info, status=info.get("status") or "running")
             facts = [f"run `{run}`", f"started {start[:16].replace('T', ' ')} UTC" if start else "",
                      fmt_dur(dur / 1000) if dur else "", info.get("status", ""),
                      f"{info['agentCount']} agents" if info.get("agentCount") else ""]
-            md += [title, "", " · ".join(f for f in facts if f), ""]
+            md += [f'<a id="{group_anchor(group[0])}"></a>', "", title, "", " · ".join(f for f in facts if f), ""]
             if info.get("summary"):
                 md += [f"_{html.escape(info['summary'], quote=False)}_", ""]
         else:
-            md += [f"### Agents · Turn {turn + 1}", ""]
+            md += [f'<a id="{group_anchor(group[0])}"></a>', "", f"### Agents · [Turn {turn + 1}](#turn-{turn + 1})", ""]
         md += ["| Agent | Phase | Start | Duration | Responses | Tools | Output | Context | Cost (≈) | Status |",
                "|---|---|---|--:|--:|--:|--:|--:|--:|---|"]
         for a in group:
@@ -671,6 +693,38 @@ def render_subagents(agents):
                       f"**{fmt_n(g['output'])}** | **{fmt_n(g['input'] + g['cache_write'] + g['cache_read'])}** | **{fmt_eur(g['$total'])}** | |")
         md.append("")
     md += ["<sub>Context = input + cache write + cache read, summed over all responses.</sub>", "", "---", ""]
+    return md
+
+
+def render_errors(turns, agents):
+    """Table of API errors by reason: how often they ended a turn or subagent or were retried, and where."""
+    rows = OrderedDict()   # (kind, reason) -> {"turns", "agents", "retries", "where": OrderedDict(link -> count)}
+
+    def add(kind, reason, msg, col, link):
+        r = rows.setdefault((kind, reason), {"msg": msg, "turns": 0, "agents": 0, "retries": 0, "where": OrderedDict()})
+        r[col] += 1
+        r["where"][link] = r["where"].get(link, 0) + 1
+
+    for i, t in enumerate(turns, 1):
+        if t["failed"]:
+            add("⛔", t["failed_code"], t["failed"].split(": ", 1)[-1], "turns", f"[Turn {i}](#turn-{i})")
+        for reason in t["errors"]:
+            add("⚠️", reason, "", "retries", f"[Turn {i}](#turn-{i})")
+    for a in agents:
+        where = (f"[run `{a['run']}`](#{group_anchor(a)})" if a["run"] else f"[{html.escape(a['label'], quote=False)}](#{group_anchor(a)})")
+        if a["state"] == "error":
+            add("⛔", a["failed"], a["failed_msg"], "agents", where)
+        for reason in a["retries"]:
+            add("⚠️", reason, "", "retries", where)
+    if not rows:
+        return []
+    md = ['<a id="api-errors"></a>', "", "### API errors", "",
+          "| Reason | Ended a turn | Ended a subagent | Retried | Where |", "|---|--:|--:|--:|---|"]
+    for (kind, reason), r in rows.items():
+        msg = html.escape(r["msg"].split(" · ")[0][:80], quote=False).replace("|", "\\|")
+        where = ", ".join(link + (f" ({n}×)" if n > 1 else "") for link, n in r["where"].items())
+        md.append(f"| {kind} `{reason}`" + (f" {msg}" if msg else "") + f" | {r['turns'] or ''} | {r['agents'] or ''} | {r['retries'] or ''} | {where} |")
+    md += ["", "<sub>⛔ ended the turn or subagent · ⚠️ retried automatically; a turn can show both if the retries ran out.</sub>", ""]
     return md
 
 
@@ -696,17 +750,20 @@ def render_stats(turns, agents=()):
             files.setdefault(p, set()).update(fl)
     start, end = parse_ts(turns[0]["ts"]), parse_ts(turns[-1]["end"])
 
-    md = ["## 📊 Statistics", ""]
+    md = ['<a id="statistics"></a>', "", "## 📊 Statistics", ""]
     md += [f"- Turns: {len(turns)}" + (f", from {turns[0]['ts'][:16].replace('T', ' ')} to {turns[-1]['end'][:16].replace('T', ' ')} UTC ({fmt_dur((end - start).total_seconds())})" if start and end else ""),
            f"- Models: " + ", ".join(f"{m} ({c} API responses)" for m, c in models.most_common()),
            f"- Tool calls: {sum(tools.values())} ({sum(errors.values())} failed)",
            f"- Thinking blocks: {sum(t['thinking'] for t in turns)}",
-           f"- API errors: {sum(len(t['errors']) for t in turns)} retried, {sum(bool(t['failed']) for t in turns)} ended a turn"
+           ("- [API errors](#api-errors): " if any(t["failed"] or t["errors"] for t in turns) or any(a["state"] == "error" or a["retries"] for a in agents) else "- API errors: ")
+           + f"{sum(len(t['errors']) for t in turns)} retried, {sum(bool(t['failed']) for t in turns)} ended a turn"
            + (f", {sum(a['state'] == 'error' for a in agents)} ended a subagent" if any(a['state'] == 'error' for a in agents) else ""), ""]
     if agents:
         n_runs = len({a["run"] for a in agents if a["run"]})
         md.insert(-1, f"- Subagents: {len(agents)}" + (f" in {n_runs} workflow run{'s' if n_runs != 1 else ''}" if n_runs else "")
                   + f", {sum(side_tools.values())} tool calls")
+
+    md += render_errors(turns, agents)
 
     md += ["### Token usage", "", "| | Main agent | Subagents | Cost (≈) |", "|---|--:|--:|--:|"]
     for key, label in [("calls", "API responses"), ("input", "Input (uncached)"), ("cache_write", "Cache write"),
@@ -750,7 +807,7 @@ def render_stats(turns, agents=()):
             p = re.sub(r"\s+", " ", p.replace("_Task notification:_", "Task notification:").replace("_🗜", "🗜").replace("summary._", "summary.")).strip()
             p = html.escape(p[:70] + ("…" if len(p) > 70 else ""), quote=False).replace("|", "\\|")
             ts_ = usage_sum(t["usage"].values())
-            md.append(f"| {i} | {t['ts'][11:16]} | {p} | {len(t['tools'])} | {t['thinking']} | {fmt_n(ts_['output'])} | {fmt_eur(ts_['$total'])} |"
+            md.append(f"| [{i}](#turn-{i}){' ⛔' if t['failed'] else ''} | {t['ts'][11:16]} | {p} | {len(t['tools'])} | {t['thinking']} | {fmt_n(ts_['output'])} | {fmt_eur(ts_['$total'])} |"
                       + (f" {len(t['subagents']) or ''} | {fmt_eur(usage_sum(v for a in t['subagents'] for v in a['usage'].values())['$total']) if t['subagents'] else ''} |" if agents else ""))
         md += [""]
 
@@ -807,6 +864,12 @@ def render(src, out, project=None, sidecar=None):
     md = [f"# Claude Code session {sid}", "",
           f"Project: `{project}` · raw log: `{os.path.basename(src)}`", ""]
     agents = parse_subagents(sidecar or find_sidecar(src, sid), turns) if turns else []
+    if turns:
+        jump = [f"[{i}](#turn-{i})" + (" ⛔" if t["failed"] else "") for i, t in enumerate(turns, 1)]
+        sections = ["[🤖 Subagents](#subagents)"] * bool(agents) + ["[📊 Statistics](#statistics)"]
+        if any(t["failed"] or t["errors"] for t in turns) or any(a["state"] == "error" or a["retries"] for a in agents):
+            sections.append("[API errors](#api-errors)")
+        md += ["Turns: " + " · ".join(jump) + "  ", "Jump to: " + " · ".join(sections), ""]
     for i, t in enumerate(turns, 1):
         md += render_turn(i, t)
     if agents:

@@ -12,6 +12,8 @@ The files are overwritten on each run, so they always hold the latest state of t
 
 ## The Markdown file
 
+Below the title, a line links to every turn (⛔ marks turns that ended with an API error) and to the sections at the end.
+
 For each turn, the file shows:
 
 - **The prompt.** IDE notes, task notifications and context-compaction summaries are shortened or folded away.
@@ -30,10 +32,11 @@ If the session started subagents, a **Subagents** section follows the turns. Sub
 A statistics section closes the file:
 
 - Number of turns, time span, models, tool calls, thinking blocks and API errors
+- An **API errors** table, if there were any, with one row per reason (for example `usage_limit_reached` or `Connection error (ENOTFOUND)`). It shows how often each error ended a turn (⛔), ended a subagent, or was retried automatically (⚠️), with links to the turns and workflow runs where it happened
 - Token usage of the main agent and of the subagents, with the estimated cost of each category
 - A per-model table, shown only when the session used more than one model
 - Calls per tool, for the main agent and the subagents
-- A table with one row per turn, with the subagents each turn started and their cost
+- A table with one row per turn, with the subagents each turn started and their cost; the turn numbers link to the turns
 - All files touched
 
 **About the costs:** they are estimated from Anthropic's list prices for the API, for the raw tokens in the log. They show what the same requests would cost on the API, not what a subscription is billed. Prices are in USD and converted to EUR at a fixed rate.
