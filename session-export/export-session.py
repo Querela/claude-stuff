@@ -1,7 +1,7 @@
 #!/usr/bin/python3
 """Export Claude Code session logs as raw JSONL plus a readable Markdown file.
 
-Hook mode (Stop / SessionEnd, hook JSON on stdin): writes
+Hook mode (Stop / StopFailure / Interrupt / SessionStart / SessionEnd, hook JSON on stdin): writes
 <project>/.ai/sessions/<date>_<session>.jsonl (raw transcript, complete) and .md (readable).
 Files are overwritten on every call, so they always hold the latest state of the session.
 Skipped when the project folder is $HOME or /.
@@ -24,7 +24,7 @@ File access comes from two sources: Claude's file tools (Read, Write, Edit, ...)
 access inside shell commands (cat, sed -i, >, cp, python script.py, ...) is inferred
 heuristically from the command text (≈) and can miss or over-count.
 """
-import argparse, glob, html, json, os, re, shlex, shutil, sys
+import argparse, glob, html, json, os, re, shlex, shutil, sys, time
 from collections import Counter, OrderedDict
 from datetime import datetime
 
@@ -193,7 +193,7 @@ def new_turn(e):
         prompt = ("_🗜 Context was compacted; Claude continues from a summary._\n\n"
                   "<details><summary>Compaction summary</summary>\n\n" + prompt + "\n\n</details>")
     return {"ts": e.get("timestamp", ""), "end": e.get("timestamp", ""), "prompt": prompt, "items": [],
-            "tools": OrderedDict(), "usage": {}, "thinking": 0, "files": OrderedDict(), "errors": []}
+            "tools": OrderedDict(), "usage": {}, "thinking": 0, "files": OrderedDict(), "errors": [], "failed": ""}
 
 
 ROOT = {"path": ""}   # project root for display; set in parse()
@@ -347,9 +347,13 @@ def parse(src):
             continue
         if cur is None:
             continue
-        if e.get("timestamp"):
-            cur["end"] = e["timestamp"]
         t = e.get("type")
+        if e.get("timestamp") and t in ("user", "assistant", "system", "attachment"):
+            cur["end"] = e["timestamp"]
+        if t == "assistant" and e.get("isApiErrorMessage") and not e.get("isSidechain"):
+            text = result_text((e.get("message") or {}).get("content")).strip()
+            cur["failed"] = f"{e.get('apiError') or e.get('error') or 'error'}: {text}".strip()
+            continue
         if t == "assistant":
             msg = e.get("message", {})
             u = msg.get("usage")
@@ -440,7 +444,10 @@ def render_turn(n, turn):
             f"🔧 {len(calls)} tool calls" if calls else "", f"💭 {turn['thinking']} thinking" if turn["thinking"] else "",
             f"🪙 {fmt_n(s['output'])} output tokens (≈ {fmt_eur(s['$output'])})" if s["calls"] else "",
             f"💶 ≈ {fmt_eur(s['$total'])} total" if s["calls"] else "",
-            f"⚠️ {len(turn['errors'])} API errors" if turn["errors"] else ""]
+            f"⚠️ {len(turn['errors'])} API retries" if turn["errors"] else "",
+            "⛔ ended by API error" if turn["failed"] else ""]
+    if turn["failed"]:
+        answer = answer + [f"> ⛔ **The turn ended with an API error** ({html.escape(turn['failed'], quote=False)})"]
     md += ["### 🤖 Answer", "", "\n\n".join(answer) if answer else "_(no final text answer)_", "",
            "<sub>" + " · ".join(m for m in meta if m) + "</sub>", ""]
 
@@ -509,7 +516,7 @@ def render_stats(turns):
            f"- Models: " + ", ".join(f"{m} ({c} API responses)" for m, c in models.most_common()),
            f"- Tool calls: {sum(tools.values())} ({sum(errors.values())} failed)",
            f"- Thinking blocks: {sum(t['thinking'] for t in turns)}",
-           f"- API errors: {sum(len(t['errors']) for t in turns)}", ""]
+           f"- API errors: {sum(len(t['errors']) for t in turns)} retried, {sum(bool(t['failed']) for t in turns)} ended a turn", ""]
 
     md += ["### Token usage", "", "| | Main agent | Subagents | Cost (≈) |", "|---|--:|--:|--:|"]
     for key, label in [("calls", "API responses"), ("input", "Input (uncached)"), ("cache_write", "Cache write"),
@@ -577,6 +584,8 @@ def hook():
     project = os.environ.get("CLAUDE_PROJECT_DIR") or data.get("cwd") or ""
     if not src or not os.path.isfile(src) or not os.path.isdir(project):
         return
+    if data.get("hook_event_name") == "StopFailure":
+        time.sleep(1)   # the transcript is written asynchronously; let the error record land
     if os.path.realpath(project) in (os.path.realpath(os.path.expanduser("~")), "/"):
         return
     out_dir = os.path.join(project, ".ai", "sessions")

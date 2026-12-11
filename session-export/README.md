@@ -2,7 +2,7 @@
 
 A Claude Code hook that saves every session log into the project it belongs to, so prompts and solutions stay with the code.
 
-After each Claude turn and at the end of a session, it writes two files to `<project>/.ai/sessions/`:
+Whenever a turn ends (normally, with an API error such as a usage limit, or by an interrupt), when a session is started or resumed, and when it ends, it writes two files to `<project>/.ai/sessions/`:
 
 - `<date>_<time>_<session>.jsonl` is the complete raw log, copied from `~/.claude/projects/`.
 - `<date>_<time>_<session>.md` is a readable version of that log.
@@ -44,7 +44,15 @@ You need Python 3.8 or newer. The script uses only the standard library.
    ln -s "$PWD/export-session.py" ~/.claude/hooks/export-session.py   # or: cp
    ```
 
-2. Add the `hooks` block from [settings.example.json](settings.example.json) to `~/.claude/settings.json`. If that file already has hooks, merge the `Stop` and `SessionEnd` entries into them.
+2. Add the `hooks` block from [settings.example.json](settings.example.json) to `~/.claude/settings.json`. If that file already has hooks, merge its entries into them. Each event covers a different case:
+
+   | Event | Covers |
+   |---|---|
+   | `Stop` | A turn that ends normally |
+   | `StopFailure` | A turn that ends with an API error (usage or rate limit, authentication, billing, server error, …), where `Stop` doesn't fire |
+   | `Interrupt` | A turn that ends because you interrupted it |
+   | `SessionStart` | Resuming a session: catches up after a crash or a closed window, where no other hook ran |
+   | `SessionEnd` | `/clear`, logout or exit. All `SessionEnd` hooks share a 1.5-second budget, so the final export of a very large session can be cut off; `Stop` has usually exported it already. |
 3. In Claude Code, open `/hooks` once, or restart Claude Code, so the configuration is reloaded.
 
 The example calls `/usr/bin/python3` directly, so that an active virtualenv's `python3` isn't used instead.
