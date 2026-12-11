@@ -2,7 +2,8 @@
 """Export Claude Code session logs as raw JSONL plus a readable Markdown file.
 
 Hook mode (Stop / StopFailure / Interrupt / SessionStart / SessionEnd, hook JSON on stdin): writes
-<project>/.ai/sessions/<date>_<session>.jsonl (raw transcript, complete) and .md (readable).
+<project>/.ai/sessions/<date>_<session>.jsonl (raw transcript, complete), <date>_<session>/ (raw subagent
+and workflow logs: subagents/, workflows/) and .md (readable).
 Files are overwritten on every call, so they always hold the latest state of the session.
 Skipped when the project folder is $HOME or /.
 
@@ -18,7 +19,8 @@ log: what the same requests would cost on the API, not what a subscription is bi
 
 Markdown layout per turn: the prompt, the final answer, then collapsible sections with the
 work log and the files touched (R = read, W = written/edited/deleted, X = executed).
-Token and tool statistics close the document.
+Subagents (Agent tool, workflow agents) get their own section after the turns, since they often outlast
+the turn that started them. Token and tool statistics close the document.
 
 File access comes from two sources: Claude's file tools (Read, Write, Edit, ...) are exact (✓);
 access inside shell commands (cat, sed -i, >, cp, python script.py, ...) is inferred
@@ -150,8 +152,8 @@ def task_note(m):
     return "🔔 _Task notification:_ " + " · ".join(html.escape(p, quote=False) for p in parts if p)
 
 
-def tool_label(name, inp):
-    arg = (inp.get("description") or inp.get("file_path") or inp.get("notebook_path") or inp.get("pattern")
+def tool_label(name, inp, label=""):
+    arg = (label or inp.get("description") or inp.get("file_path") or inp.get("notebook_path") or inp.get("pattern")
            or inp.get("skill") or inp.get("query") or inp.get("url") or inp.get("command") or inp.get("prompt") or "")
     arg = str(arg).strip().splitlines()[0][:150] if str(arg).strip() else ""
     return f"<code>{html.escape(name)}</code> {html.escape(arg)}".strip()
@@ -193,7 +195,8 @@ def new_turn(e):
         prompt = ("_🗜 Context was compacted; Claude continues from a summary._\n\n"
                   "<details><summary>Compaction summary</summary>\n\n" + prompt + "\n\n</details>")
     return {"ts": e.get("timestamp", ""), "end": e.get("timestamp", ""), "prompt": prompt, "items": [],
-            "tools": OrderedDict(), "usage": {}, "thinking": 0, "files": OrderedDict(), "errors": [], "failed": ""}
+            "tools": OrderedDict(), "usage": {}, "thinking": 0, "files": OrderedDict(), "errors": [], "failed": "",
+            "launches": []}
 
 
 ROOT = {"path": ""}   # project root for display; set in parse()
@@ -329,6 +332,22 @@ def shell_files(cmd, cwd):
     return found
 
 
+def note_launch(turn, call, tur):
+    """Remember which workflow run or subagent a Workflow/Agent/Task call started."""
+    if call["name"] not in ("Workflow", "Agent", "Task"):
+        return
+    tur = tur if isinstance(tur, dict) else {}
+    out = call["output"] or ""
+    run = tur.get("runId") or (re.search(r"subagents/workflows/(wf_[\w-]+)", out) or [None, None])[1]
+    agent = tur.get("agentId") or (re.search(r"agentId\W+([a-z0-9]{8,})", out) or [None, None])[1]
+    if run:
+        turn["launches"].append(("wf", run))
+        call["label"] = tur.get("workflowName") or ""
+        turn.setdefault("run_names", {})[run] = call["label"]
+    elif agent:
+        turn["launches"].append(("agent", agent))
+
+
 def parse(src):
     head, turns, cur, cwd = None, [], None, ""
     for line in open(src, encoding="utf-8"):
@@ -371,7 +390,7 @@ def parse(src):
                         cur["items"].append(("thinking", c["thinking"].strip()))
                 elif ct == "tool_use":
                     name, inp = c.get("name", "?"), c.get("input") or {}
-                    call = {"name": name, "input": inp, "output": None, "error": False}
+                    call = {"name": name, "input": inp, "output": None, "error": False, "label": ""}
                     cur["tools"][c.get("id")] = call
                     cur["items"].append(("tool", call))
                     if name in READ_TOOLS:
@@ -388,9 +407,102 @@ def parse(src):
                     call = cur["tools"][x["tool_use_id"]]
                     call["output"] = result_text(x.get("content"))
                     call["error"] = bool(x.get("is_error"))
+                    note_launch(cur, call, e.get("toolUseResult"))
         elif t == "system" and e.get("subtype") == "api_error":
             cur["errors"].append(e.get("timestamp", ""))
     return head, turns, cwd
+
+
+# ---------------------------------------------------------------- subagents
+# Subagents (Agent/Task tool, workflow agents) have their own transcripts next to the main log:
+#   <session>/subagents/[workflows/<runId>/]agent-<id>.jsonl  (+ agent-<id>.meta.json)
+#   <session>/workflows/<runId>.json                         (run status, duration, per-agent state)
+SIDECAR_DIRS = ("subagents", "workflows")
+
+
+def find_sidecar(src, sid):
+    """Directory holding subagents/ and workflows/ for a session: next to the .jsonl, else in ~/.claude/projects."""
+    cands = [os.path.splitext(src)[0]] + glob.glob(os.path.expanduser(f"~/.claude/projects/*/{sid}"))
+    return next((c for c in cands if any(os.path.isdir(os.path.join(c, d)) for d in SIDECAR_DIRS)), None)
+
+
+def read_json(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def parse_agent(path):
+    a = {"id": os.path.basename(path)[6:-6], "usage": {}, "tools": Counter(), "tool_errors": 0,
+         "start": "", "end": "", "failed": "", "finished": False, "meta": read_json(path[:-6] + ".meta.json")}
+    for line in open(path, encoding="utf-8"):
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if e.get("timestamp") and e.get("type") in ("user", "assistant"):
+            a["start"] = a["start"] or e["timestamp"]
+            a["end"] = e["timestamp"]
+        msg = e.get("message") or {}
+        if e.get("type") == "assistant":
+            if e.get("isApiErrorMessage") or e.get("apiError"):
+                a["failed"] = str(e.get("apiError") or e.get("error") or "error")
+                continue
+            a["failed"] = ""   # a later successful response means the agent recovered
+            a["finished"] = msg.get("stop_reason") == "end_turn"
+            if msg.get("usage") and msg.get("id") and msg.get("model") != "<synthetic>":
+                a["usage"][(True, msg["id"])] = (msg.get("model", "?"), msg["usage"])
+            for c in msg.get("content") or []:
+                if c.get("type") == "tool_use":
+                    a["tools"][c.get("name", "?")] += 1
+        elif e.get("type") == "user" and isinstance(msg.get("content"), list):
+            a["tool_errors"] += sum(1 for x in msg["content"] if x.get("type") == "tool_result" and x.get("is_error"))
+    return a
+
+
+def parse_subagents(sidecar, turns):
+    """Subagent records, each linked to the turn that launched it (turn["subagents"])."""
+    for t in turns:
+        t["subagents"] = []
+    if not sidecar:
+        return []
+    launched = {key: i for i, t in enumerate(turns) for key in t["launches"]}
+    runs = {os.path.basename(f)[:-5]: read_json(f) for f in glob.glob(os.path.join(sidecar, "workflows", "wf_*.json"))}
+    first, last = turns[0]["ts"], max(t["end"] for t in turns)
+    agents = []
+    for path in sorted(glob.glob(os.path.join(sidecar, "subagents", "**", "agent-*.jsonl"), recursive=True)):
+        a = parse_agent(path)
+        parent = os.path.basename(os.path.dirname(path))
+        a["run"] = parent if parent.startswith("wf_") else None
+        run = runs.get(a["run"]) or {}
+        prog = next((p for p in run.get("workflowProgress") or [] if p.get("agentId") == a["id"]), {})
+        a["label"] = prog.get("label") or a["meta"].get("description") or a["id"]
+        a["phase"] = prog.get("phaseTitle") or a["meta"].get("workflowPhase") or ""
+        a["type"] = a["meta"].get("agentType", "")
+        busy = prog.get("state") in ("progress", "queued") or (not prog and not a["finished"])
+        a["state"] = ("error" if a["failed"] or prog.get("error") else
+                      "done" if not busy else
+                      "stopped" if run.get("status") in ("killed", "failed", "cancelled") else "running")
+        if a["failed"] == "" and prog.get("error"):
+            a["failed"] = prog["error"]
+        key = ("wf", a["run"]) if a["run"] else ("agent", a["id"])
+        turn = launched.get(key)
+        if turn is None:
+            # not linked from the transcript: keep it only if it ran during this log, attribute it by time
+            if not a["start"] or not first <= a["start"] <= last:
+                continue
+            turn = max(i for i, t in enumerate(turns) if t["ts"] <= a["start"])
+        a["turn"] = turn
+        turns[turn]["subagents"].append(a)
+        agents.append(a)
+    names = {r: n for t in turns for r, n in t.get("run_names", {}).items()}
+    for a in agents:
+        a["run_info"] = dict(runs.get(a["run"]) or {})
+        a["run_info"].setdefault("workflowName", names.get(a["run"]) or "")
+    agents.sort(key=lambda a: (a["turn"], a["run"] or "~", a["start"]))
+    return agents
 
 
 # ---------------------------------------------------------------- rendering
@@ -432,6 +544,16 @@ def render_files(files):
     return "\n".join(rows)
 
 
+def subagent_note(agents):
+    if not agents:
+        return ""
+    s = usage_sum(v for a in agents for v in a["usage"].values())
+    runs = len({a["run"] for a in agents if a["run"]})
+    failed = sum(a["state"] == "error" for a in agents)
+    return (f"🤖 {len(agents)} subagent{'s' if len(agents) != 1 else ''}" + (f" in {runs} workflow run{'s' if runs != 1 else ''}" if runs else "")
+            + f" (≈ {fmt_eur(s['$total'])}" + (f", {failed} ended by API error" if failed else "") + ", see Subagents)")
+
+
 def render_turn(n, turn):
     answer, log = split_answer(turn["items"])
     calls = [it[1] for it in turn["items"] if it[0] == "tool"]
@@ -444,6 +566,7 @@ def render_turn(n, turn):
             f"🔧 {len(calls)} tool calls" if calls else "", f"💭 {turn['thinking']} thinking" if turn["thinking"] else "",
             f"🪙 {fmt_n(s['output'])} output tokens (≈ {fmt_eur(s['$output'])})" if s["calls"] else "",
             f"💶 ≈ {fmt_eur(s['$total'])} total" if s["calls"] else "",
+            subagent_note(turn.get("subagents")),
             f"⚠️ {len(turn['errors'])} API retries" if turn["errors"] else "",
             "⛔ ended by API error" if turn["failed"] else ""]
     if turn["failed"]:
@@ -457,7 +580,7 @@ def render_turn(n, turn):
             if kind == "text":
                 md += [val, ""]
             elif kind == "tool":
-                md += [f"> 🔧 {tool_label(val['name'], val['input'])}" + (" ❌" if val["error"] else ""), ""]
+                md += [f"> 🔧 {tool_label(val['name'], val['input'], val.get('label'))}" + (" ❌" if val["error"] else ""), ""]
         md += ["</details>", ""]
     elif log:
         md += [f"<details><summary>🔧 Work log ({len(calls)} tool calls, {turn['thinking']} thinking blocks)</summary>", ""]
@@ -468,7 +591,7 @@ def render_turn(n, turn):
                 md += ["> 💭 " + val.replace("\n", "\n> "), ""]
             else:
                 status = " ❌" if val["error"] else ""
-                md += [f"<details><summary>{tool_label(val['name'], val['input'])}{status}</summary>", "",
+                md += [f"<details><summary>{tool_label(val['name'], val['input'], val.get('label'))}{status}</summary>", "",
                        tool_input_block(val["name"], val["input"]), ""]
                 if val["output"] is not None and val["output"].strip():
                     md += ["Output:", "", fence(clip(val["output"], OUT_LIMIT)), ""]
@@ -494,10 +617,65 @@ def render_turn(n, turn):
     return md
 
 
-def render_stats(turns):
+AGENT_STATE = {"done": "✓", "error": "⛔", "stopped": "⏹ stopped", "running": "▶ running"}
+
+
+def render_subagents(agents):
+    tot = usage_sum(v for a in agents for v in a["usage"].values())
+    runs = OrderedDict()
+    for a in agents:
+        runs.setdefault((a["turn"], a["run"]), []).append(a)
+    n_runs = sum(1 for _, r in runs if r)
+    md = ["## 🤖 Subagents", "",
+          f"{len(agents)} subagent{'s' if len(agents) != 1 else ''}" + (f" in {n_runs} workflow run{'s' if n_runs != 1 else ''}" if n_runs else "")
+          + f": {fmt_n(tot['calls'])} API responses, {fmt_n(sum(sum(a['tools'].values()) for a in agents))} tool calls, "
+          f"{fmt_n(tot['output'])} output tokens, ≈ {fmt_eur(tot['$total'])}. "
+          "Subagents run in the background and can outlast the turn that started them; their usage is counted here and in "
+          "the Subagents column below, not in the turns.", ""]
+    for (turn, run), group in runs.items():
+        info = group[0]["run_info"]
+        start = min(a["start"] for a in group if a["start"]) if any(a["start"] for a in group) else ""
+        if run:
+            title = f"### Workflow `{info.get('workflowName') or run}` · Turn {turn + 1}"
+            dur = info.get("durationMs")
+            info = dict(info, status=info.get("status") or "running")
+            facts = [f"run `{run}`", f"started {start[:16].replace('T', ' ')} UTC" if start else "",
+                     fmt_dur(dur / 1000) if dur else "", info.get("status", ""),
+                     f"{info['agentCount']} agents" if info.get("agentCount") else ""]
+            md += [title, "", " · ".join(f for f in facts if f), ""]
+            if info.get("summary"):
+                md += [f"_{html.escape(info['summary'], quote=False)}_", ""]
+        else:
+            md += [f"### Agents · Turn {turn + 1}", ""]
+        md += ["| Agent | Phase | Start | Duration | Responses | Tools | Output | Context | Cost (≈) | Status |",
+               "|---|---|---|--:|--:|--:|--:|--:|--:|---|"]
+        for a in group:
+            s = usage_sum(a["usage"].values())
+            st, en = parse_ts(a["start"]), parse_ts(a["end"])
+            status = AGENT_STATE[a["state"]] + (f" {html.escape(a['failed'][:60], quote=False)}" if a["failed"] else "")
+            tools = str(sum(a["tools"].values())) + (f" ({a['tool_errors']} ❌)" if a["tool_errors"] else "")
+            md.append(f"| {html.escape(a['label'], quote=False).replace('|', '/')} | {a['phase'] or a['type']} | {a['start'][11:16]} | "
+                      f"{fmt_dur((en - st).total_seconds()) if st and en else ''} | {s['calls']} | "
+                      f"{tools} | {fmt_n(s['output'])} | "
+                      f"{fmt_n(s['input'] + s['cache_write'] + s['cache_read'])} | {fmt_eur(s['$total'])} | {status} |")
+        if len(group) > 1:
+            g = usage_sum(v for a in group for v in a["usage"].values())
+            md.append(f"| **Total** | | | | **{g['calls']}** | **{sum(sum(a['tools'].values()) for a in group)}** | "
+                      f"**{fmt_n(g['output'])}** | **{fmt_n(g['input'] + g['cache_write'] + g['cache_read'])}** | **{fmt_eur(g['$total'])}** | |")
+        md.append("")
+    md += ["<sub>Context = input + cache write + cache read, summed over all responses.</sub>", "", "---", ""]
+    return md
+
+
+def render_stats(turns, agents=()):
     allu = {}
     for t in turns:
         allu.update(t["usage"])
+    for a in agents:
+        allu.update(a["usage"])
+    side_tools = Counter()
+    for a in agents:
+        side_tools.update(a["tools"])
     main = usage_sum(v for k, v in allu.items() if not k[0])
     side = usage_sum(v for k, v in allu.items() if k[0])
     models = Counter(m for m, _ in allu.values())
@@ -516,7 +694,12 @@ def render_stats(turns):
            f"- Models: " + ", ".join(f"{m} ({c} API responses)" for m, c in models.most_common()),
            f"- Tool calls: {sum(tools.values())} ({sum(errors.values())} failed)",
            f"- Thinking blocks: {sum(t['thinking'] for t in turns)}",
-           f"- API errors: {sum(len(t['errors']) for t in turns)} retried, {sum(bool(t['failed']) for t in turns)} ended a turn", ""]
+           f"- API errors: {sum(len(t['errors']) for t in turns)} retried, {sum(bool(t['failed']) for t in turns)} ended a turn"
+           + (f", {sum(a['state'] == 'error' for a in agents)} ended a subagent" if any(a['state'] == 'error' for a in agents) else ""), ""]
+    if agents:
+        n_runs = len({a["run"] for a in agents if a["run"]})
+        md.insert(-1, f"- Subagents: {len(agents)}" + (f" in {n_runs} workflow run{'s' if n_runs != 1 else ''}" if n_runs else "")
+                  + f", {sum(side_tools.values())} tool calls")
 
     md += ["### Token usage", "", "| | Main agent | Subagents | Cost (≈) |", "|---|--:|--:|--:|"]
     for key, label in [("calls", "API responses"), ("input", "Input (uncached)"), ("cache_write", "Cache write"),
@@ -541,19 +724,27 @@ def render_stats(turns):
                       f"{fmt_n(ms['cache_read'])} | {fmt_n(ms['output'])} | {cost} |")
         md.append("")
 
-    if tools:
+    if tools and not side_tools:
         md += ["### Tool usage", "", "| Tool | Calls | Failed |", "|---|--:|--:|"]
         md += [f"| {name} | {c} | {errors[name] or ''} |" for name, c in tools.most_common()]
         md += [""]
+    elif tools or side_tools:
+        md += ["### Tool usage", "", "| Tool | Main agent | Failed | Subagents |", "|---|--:|--:|--:|"]
+        md += [f"| {name} | {tools[name] or ''} | {errors[name] or ''} | {side_tools[name] or ''} |"
+               for name, _ in (tools + side_tools).most_common()]
+        md += [""]
 
     if len(turns) > 1:
-        md += ["### Per turn", "", "| # | Start (UTC) | Prompt | Tools | Thinking | Output tokens | Cost (≈) |", "|--:|---|---|--:|--:|--:|--:|"]
+        cols = "| # | Start (UTC) | Prompt | Tools | Thinking | Output tokens | Cost (≈) |"
+        md += ["### Per turn", "", cols + (" Subagents started | Subagent cost (≈) |" if agents else ""),
+               "|--:|---|---|--:|--:|--:|--:|" + ("--:|--:|" if agents else "")]
         for i, t in enumerate(turns, 1):
             p = re.sub(r"_📄 Opened in IDE: `.*?`_|<details>.*?</details>|<[^>]+>", "", t["prompt"], flags=re.S)
             p = re.sub(r"\s+", " ", p.replace("_Task notification:_", "Task notification:").replace("_🗜", "🗜").replace("summary._", "summary.")).strip()
             p = html.escape(p[:70] + ("…" if len(p) > 70 else ""), quote=False).replace("|", "\\|")
             ts_ = usage_sum(t["usage"].values())
-            md.append(f"| {i} | {t['ts'][11:16]} | {p} | {len(t['tools'])} | {t['thinking']} | {fmt_n(ts_['output'])} | {fmt_eur(ts_['$total'])} |")
+            md.append(f"| {i} | {t['ts'][11:16]} | {p} | {len(t['tools'])} | {t['thinking']} | {fmt_n(ts_['output'])} | {fmt_eur(ts_['$total'])} |"
+                      + (f" {len(t['subagents']) or ''} | {fmt_eur(usage_sum(v for a in t['subagents'] for v in a['usage'].values())['$total']) if t['subagents'] else ''} |" if agents else ""))
         md += [""]
 
     if files:
@@ -561,22 +752,43 @@ def render_stats(turns):
     return md
 
 
-def render(src, out, project=None):
+def render(src, out, project=None, sidecar=None):
     ROOT["path"] = project or ""
     head, turns, cwd = parse(src)
     sid = (head or {}).get("sessionId", "unknown")
     project = project or cwd
     md = [f"# Claude Code session {sid}", "",
           f"Project: `{project}` · raw log: `{os.path.basename(src)}`", ""]
+    agents = parse_subagents(sidecar or find_sidecar(src, sid), turns) if turns else []
     for i, t in enumerate(turns, 1):
         md += render_turn(i, t)
+    if agents:
+        md += render_subagents(agents)
     if turns:
-        md += render_stats(turns)
+        md += render_stats(turns, agents)
     with open(out, "w", encoding="utf-8") as f:
         f.write("\n".join(md))
 
 
 # ---------------------------------------------------------------- entry points
+def copy_sidecar(src_dir, dst_dir):
+    """Mirror the session's subagent transcripts and workflow records; unchanged files are skipped."""
+    for sub in SIDECAR_DIRS:
+        for dp, _, names in os.walk(os.path.join(src_dir, sub)):
+            for name in names:
+                s = os.path.join(dp, name)
+                d = os.path.join(dst_dir, os.path.relpath(s, src_dir))
+                try:
+                    ss = os.stat(s)
+                    ds = os.stat(d) if os.path.exists(d) else None
+                    if ds and ds.st_size == ss.st_size and ds.st_mtime >= ss.st_mtime:
+                        continue
+                    os.makedirs(os.path.dirname(d), exist_ok=True)
+                    shutil.copy2(s, d)
+                except OSError:
+                    continue
+
+
 def hook():
     data = json.load(sys.stdin)
     src = data.get("transcript_path") or ""
@@ -593,6 +805,7 @@ def hook():
     existing = glob.glob(os.path.join(out_dir, f"*_{sid[:8]}.jsonl"))
     base = existing[0][:-6] if existing else os.path.join(out_dir, f"{datetime.now():%Y-%m-%d_%H%M}_{sid[:8]}")
     shutil.copyfile(src, base + ".jsonl")
+    copy_sidecar(os.path.splitext(src)[0], base)
     render(base + ".jsonl", base + ".md", project)
 
 

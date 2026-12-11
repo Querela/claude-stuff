@@ -2,10 +2,11 @@
 
 A Claude Code hook that saves every session log into the project it belongs to, so prompts and solutions stay with the code.
 
-Whenever a turn ends (normally, with an API error such as a usage limit, or by an interrupt), when a session is started or resumed, and when it ends, it writes two files to `<project>/.ai/sessions/`:
+Whenever a turn ends (normally, with an API error such as a usage limit, or by an interrupt), when a session is started or resumed, and when it ends, it writes these files to `<project>/.ai/sessions/`:
 
 - `<date>_<time>_<session>.jsonl` is the complete raw log, copied from `~/.claude/projects/`.
-- `<date>_<time>_<session>.md` is a readable version of that log.
+- `<date>_<time>_<session>/` holds the raw logs of the session's subagents (`subagents/`, one `.jsonl` per agent) and workflow runs (`workflows/`), if there are any. Unchanged files are not copied again.
+- `<date>_<time>_<session>.md` is a readable version of these logs.
 
 The files are overwritten on each run, so they always hold the latest state of the session. Sessions started in `$HOME` or `/` are skipped.
 
@@ -17,18 +18,22 @@ For each turn, the file shows:
 - **The answer:** Claude's text after its last tool call, with a summary line below it:
 
   `⏱ 0m 54s · 🔧 6 tool calls · 💭 7 thinking · 🪙 5 134 output tokens (≈ 0,0946€) · 💶 ≈ 1,2762€ total`
+
+  These numbers are for the main agent. If the turn started subagents (Agent tool or a workflow), the line also says how many and what they cost: `🤖 17 subagents in 1 workflow run (≈ 17,10€, …)`.
 - **Work log** (collapsible): the text between tool calls and one line per tool call.
 - **Files** (collapsible): a table of the files that were read (R), written (W) or executed (X).
   - **✓** means Claude used a file tool (Read, Write, Edit). This is exact.
   - **≈** means the access was inferred from a shell command (`cat`, `sed -i`, `>`, `cp`, `python script.py`, …). This is a heuristic: it can miss files (for example inside heredocs or commands built from variables) or list wrong ones.
 
+If the session started subagents, a **Subagents** section follows the turns. Subagents run in the background and often outlast the turn that started them, so their usage is listed here instead of in the turns. There is one table per workflow run (or per turn, for single agents), with one row per agent: phase, start, duration, API responses, tool calls (❌ = failed), output tokens, context tokens, cost and status (✓ done, ⛔ ended by an API error such as a usage limit, ⏹ stopped, ▶ running). An agent stopped by a usage limit still counts with everything it used up to that point.
+
 A statistics section closes the file:
 
 - Number of turns, time span, models, tool calls, thinking blocks and API errors
-- Token usage with the estimated cost of each category
+- Token usage of the main agent and of the subagents, with the estimated cost of each category
 - A per-model table, shown only when the session used more than one model
-- Calls per tool
-- A table with one row per turn
+- Calls per tool, for the main agent and the subagents
+- A table with one row per turn, with the subagents each turn started and their cost
 - All files touched
 
 **About the costs:** they are estimated from Anthropic's list prices for the API, for the raw tokens in the log. They show what the same requests would cost on the API, not what a subscription is billed. Prices are in USD and converted to EUR at a fixed rate.
@@ -57,10 +62,11 @@ You need Python 3.8 or newer. The script uses only the standard library.
 
 The example calls `/usr/bin/python3` directly, so that an active virtualenv's `python3` isn't used instead.
 
-The `.jsonl` contains everything from the session, including local paths and anything that showed up in tool output. To commit only the Markdown, add this to the project's `.gitignore`:
+The `.jsonl` files contain everything from the session, including local paths and anything that showed up in tool output. Subagent logs can be large (tens of MB for a research workflow). To commit only the Markdown, add this to the project's `.gitignore`:
 
 ```gitignore
 .ai/**/*.jsonl
+.ai/sessions/*/
 ```
 
 ## Manual use
@@ -69,7 +75,7 @@ The `.jsonl` contains everything from the session, including local paths and any
 /usr/bin/python3 export-session.py [--full] [--commands] [--usd-per-eur RATE] <log.jsonl> [out.md]
 ```
 
-Without `out.md`, the output is written next to the `.jsonl`.
+Without `out.md`, the output is written next to the `.jsonl`. Subagent logs are read from the folder with the same name as the `.jsonl` (as the hook writes it), or else from the session's folder in `~/.claude/projects/`.
 
 | Option | Default | Effect |
 |---|---|---|
