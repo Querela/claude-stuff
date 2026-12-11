@@ -372,7 +372,9 @@ def parse(src):
         if cur is None:
             continue
         t = e.get("type")
-        if e.get("timestamp") and t in ("user", "assistant", "system", "attachment"):
+        # Turn end: last record of the turn's own work. Skipped: queue-operation records (written when the
+        # next prompt is sent) and stop_hook_summary (written after the Stop hook, i.e. after this export ran).
+        if e.get("timestamp") and t in ("user", "assistant", "system", "attachment") and e.get("subtype") != "stop_hook_summary":
             cur["end"] = e["timestamp"]
         if t == "assistant" and e.get("isApiErrorMessage") and not e.get("isSidechain"):
             text = result_text((e.get("message") or {}).get("content")).strip()
