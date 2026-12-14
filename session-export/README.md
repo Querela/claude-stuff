@@ -37,7 +37,7 @@ A statistics section closes the file:
 - A per-model table, shown only when the session used more than one model
 - Calls per tool, for the main agent and the subagents
 - A table with one row per turn, with the subagents each turn started and their cost; the turn numbers link to the turns
-- All files touched
+- All files touched, grouped into project files, other files, Claude's own files (`~/.claude`) and temporary files (`/tmp`). With subagents, the main agent's files come first (🤖 marks those a subagent touched too), then a second collapsible table with the files only subagents touched
 
 **About the costs:** they are estimated from Anthropic's list prices for the API, for the raw tokens in the log. They show what the same requests would cost on the API, not what a subscription is billed. Prices are in USD and converted to EUR at a fixed rate.
 

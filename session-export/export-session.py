@@ -457,8 +457,9 @@ def read_json(path):
 
 
 def parse_agent(path):
-    a = {"id": os.path.basename(path)[6:-6], "usage": {}, "tools": Counter(), "tool_errors": 0,
+    a = {"id": os.path.basename(path)[6:-6], "usage": {}, "tools": Counter(), "tool_errors": 0, "files": OrderedDict(),
          "start": "", "end": "", "failed": "", "failed_msg": "", "retries": [], "finished": False, "meta": read_json(path[:-6] + ".meta.json")}
+    cwd = ""
     for line in open(path, encoding="utf-8"):
         try:
             e = json.loads(line)
@@ -468,6 +469,7 @@ def parse_agent(path):
             a["start"] = a["start"] or e["timestamp"]
             a["end"] = e["timestamp"]
         msg = e.get("message") or {}
+        cwd = e.get("cwd") or cwd
         if e.get("type") == "assistant":
             if e.get("isApiErrorMessage") or e.get("apiError"):
                 a["failed"], a["failed_msg"] = fatal_reason(e)
@@ -478,7 +480,15 @@ def parse_agent(path):
                 a["usage"][(True, msg["id"])] = (msg.get("model", "?"), msg["usage"])
             for c in msg.get("content") or []:
                 if c.get("type") == "tool_use":
-                    a["tools"][c.get("name", "?")] += 1
+                    name, inp = c.get("name", "?"), c.get("input") or {}
+                    a["tools"][name] += 1
+                    if name in READ_TOOLS:
+                        note_file(a, inp.get(READ_TOOLS[name]), "R", cwd)
+                    elif name in WRITE_TOOLS:
+                        note_file(a, inp.get(WRITE_TOOLS[name]), "W", cwd)
+                    elif name in EXEC_TOOLS and inp.get("command"):
+                        for fpath, flag in shell_files(inp["command"], cwd):
+                            note_file(a, fpath, flag, cwd, inferred=True)
         elif e.get("type") == "system" and e.get("subtype") == "api_error":
             a["retries"].append(retry_reason(e))
         elif e.get("type") == "user" and isinstance(msg.get("content"), list):
@@ -558,13 +568,34 @@ def usage_sum(usages):
     return s
 
 
-def render_files(files):
+FILE_GROUPS = ("Project", "Other", "Claude (~/.claude)", "Temporary (/tmp)")
+
+
+def file_group(path):
+    """Index into FILE_GROUPS; project files are stored relative to the project root (see note_file)."""
+    if path.startswith("~/.claude/") or path.startswith(os.path.expanduser("~/.claude/")):
+        return 2
+    if path.startswith("/tmp/"):
+        return 3
+    return 1 if path.startswith(("/", "~")) else 0
+
+
+def render_files(files, by_agents=()):
+    """by_agents: paths also touched by subagents, marked 🤖 (their flags are merged into the row).
+    Rows are grouped by FILE_GROUPS, with a header row per group if there is more than one."""
     mark = lambda fl, f: "✓" if f in fl else ("≈" if f.lower() in fl else "")
     rows = ["| File | R | W | X |", "|---|:-:|:-:|:-:|"]
-    for path, flags in sorted(files.items()):
-        rows.append(f"| `{path}` | " + " | ".join(mark(flags, f) for f in "RWX") + " |")
-    if any(f.islower() for fl in files.values() for f in fl):
-        rows += ["", "<sub>✓ via Claude's file tools · ≈ inferred from a shell command</sub>"]
+    ordered = sorted(files.items(), key=lambda kv: (file_group(kv[0]), kv[0]))
+    groups = Counter(file_group(p) for p in files)
+    for i, (path, flags) in enumerate(ordered):
+        g = file_group(path)
+        if len(groups) > 1 and (i == 0 or file_group(ordered[i - 1][0]) != g):
+            rows.append(f"| **{FILE_GROUPS[g]}** ({groups[g]}) | | | |")
+        rows.append(f"| `{path}`{' 🤖' if path in by_agents else ''} | " + " | ".join(mark(flags, f) for f in "RWX") + " |")
+    legend = ["✓ via Claude's file tools · ≈ inferred from a shell command"] * any(f.islower() for fl in files.values() for f in fl)
+    legend += ["🤖 also touched by a subagent"] * any(p in by_agents for p in files)
+    if legend:
+        rows += ["", "<sub>" + " · ".join(legend) + "</sub>"]
     return "\n".join(rows)
 
 
@@ -756,6 +787,14 @@ def render_stats(turns, agents=()):
             errors[c["name"]] += c["error"]
         for p, fl in t["files"].items():
             files.setdefault(p, set()).update(fl)
+    side_files = OrderedDict()   # files touched by subagents; merged into `files` where the main agent touched them too
+    for a in agents:
+        for p, fl in a["files"].items():
+            side_files.setdefault(p, set()).update(fl)
+    for p, fl in side_files.items():
+        if p in files:
+            files[p] |= fl
+    side_only = OrderedDict((p, fl) for p, fl in side_files.items() if p not in files)
     start, end = parse_ts(turns[0]["ts"]), parse_ts(turns[-1]["end"])
 
     md = ['<a id="statistics"></a>', "", "## 📊 Statistics", ""]
@@ -820,7 +859,11 @@ def render_stats(turns, agents=()):
         md += [""]
 
     if files:
-        md += [f"<details><summary>📁 All files touched ({len(files)})</summary>", "", render_files(files), "", "</details>", ""]
+        title = "Files touched by the main agent" if side_files else "All files touched"
+        md += [f"<details><summary>📁 {title} ({len(files)})</summary>", "", render_files(files, side_files), "", "</details>", ""]
+    if side_only:
+        md += [f"<details><summary>🤖 Files touched only by subagents ({len(side_only)})</summary>", "",
+               render_files(side_only), "", "</details>", ""]
     return md
 
 
