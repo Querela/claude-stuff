@@ -1,0 +1,6 @@
+- [Resumable token-heavy tasks](resumable-token-heavy-tasks.md) — workflows/deep-research always with disk checkpoints, status + resume instructions, honest abort reports, reconcile lost sources
+- [Model choice & staggering](model-choice-and-staggering.md) — ask before model changes; per-stage model plan; ~3 parallel agents, halt on first limit
+- [Search diversity & source hierarchy](search-diversity.md) — several engines + site search, logged per unit; official/primary sources first
+- [Archive links during research](archive-links-during-research.md) — background Wayback watcher in parallel with research, not at the end
+- [Background jobs & credentials](background-jobs-and-credentials.md) — read non-LLM job logs first on resume; .env git-ignored before creation
+- [Post-cutoff fact-check](post-cutoff-fact-check.md) — claims after the knowledge cutoff: extract, verify with 2 routes, keep a register
