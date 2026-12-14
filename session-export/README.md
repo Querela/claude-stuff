@@ -27,7 +27,7 @@ For each turn, the file shows:
   - **✓** means Claude used a file tool (Read, Write, Edit). This is exact.
   - **≈** means the access was inferred from a shell command (`cat`, `sed -i`, `>`, `cp`, `python script.py`, …). This is a heuristic: it can miss files (for example inside heredocs or commands built from variables) or list wrong ones.
 
-If the session started subagents, a **Subagents** section follows the turns. Subagents run in the background and often outlast the turn that started them, so their usage is listed here instead of in the turns. There is one table per workflow run (or per turn, for single agents), with one row per agent: phase, start, duration, API responses, tool calls (❌ = failed), output tokens, context tokens, cost and status (✓ done, ⛔ ended by an API error such as a usage limit, ⏹ stopped, ▶ running). An agent stopped by a usage limit still counts with everything it used up to that point.
+If the session started subagents, a **Subagents** section follows the turns. Subagents run in the background and often outlast the turn that started them, so their usage is listed here instead of in the turns. There is one table per workflow run (or per turn, for single agents), collapsed under a line with its totals (agents, responses, tool calls, output tokens, cost, status counts); it has one row per agent: phase, start, duration, API responses, tool calls (❌ = failed), output tokens, context tokens, cost and status (✓ done, ⛔ ended by an API error such as a usage limit, ⏹ stopped, ▶ running). An agent stopped by a usage limit still counts with everything it used up to that point.
 
 A statistics section closes the file:
 

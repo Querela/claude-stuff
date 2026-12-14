@@ -676,6 +676,15 @@ def render_subagents(agents):
                 md += [f"_{html.escape(info['summary'], quote=False)}_", ""]
         else:
             md += [f'<a id="{group_anchor(group[0])}"></a>', "", f"### Agents · [Turn {turn + 1}](#turn-{turn + 1})", ""]
+        g = usage_sum(v for a in group for v in a["usage"].values())
+        states = OrderedDict()
+        for a in group:
+            sym = AGENT_STATE[a["state"]].split()[0]
+            states[sym] = states.get(sym, 0) + 1
+        n_tools = sum(sum(a["tools"].values()) for a in group)
+        md += [f"<details><summary>{len(group)} agent{'s' if len(group) != 1 else ''} · {fmt_n(g['calls'])} responses · "
+               f"{fmt_n(n_tools)} tool calls · {fmt_n(g['output'])} output tokens · ≈ {fmt_eur(g['$total'])} · "
+               + " ".join(f"{n} {sym}" for sym, n in states.items()) + "</summary>", ""]
         md += ["| Agent | Phase | Start | Duration | Responses | Tools | Output | Context | Cost (≈) | Status |",
                "|---|---|---|--:|--:|--:|--:|--:|--:|---|"]
         for a in group:
@@ -688,10 +697,9 @@ def render_subagents(agents):
                       f"{tools} | {fmt_n(s['output'])} | "
                       f"{fmt_n(s['input'] + s['cache_write'] + s['cache_read'])} | {fmt_eur(s['$total'])} | {status} |")
         if len(group) > 1:
-            g = usage_sum(v for a in group for v in a["usage"].values())
-            md.append(f"| **Total** | | | | **{g['calls']}** | **{sum(sum(a['tools'].values()) for a in group)}** | "
+            md.append(f"| **Total** | | | | **{g['calls']}** | **{n_tools}** | "
                       f"**{fmt_n(g['output'])}** | **{fmt_n(g['input'] + g['cache_write'] + g['cache_read'])}** | **{fmt_eur(g['$total'])}** | |")
-        md.append("")
+        md += ["", "</details>", ""]
     md += ["<sub>Context = input + cache write + cache read, summed over all responses.</sub>", "", "---", ""]
     return md
 
