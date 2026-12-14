@@ -87,6 +87,14 @@ def fmt_eur(usd):
     eur = usd / USD_PER_EUR
     return (f"{eur:.2f}" if eur >= 10 else f"{eur:.4f}").replace(".", ",") + "€"
 
+
+def fmt_rate(usd, tokens):
+    """Effective price per million tokens in EUR, or "" when there are no priced tokens."""
+    if not tokens:
+        return ""
+    eur = usd / tokens * 1e6 / USD_PER_EUR
+    return (f"{eur:.2f}" if eur >= 0.1 else f"{eur:.4f}").replace(".", ",") + "€"
+
 # shell command heuristics: command name -> how its arguments are used
 SH_READ = {"cat", "head", "tail", "less", "more", "wc", "diff", "cmp", "sort", "uniq", "cut", "file", "stat",
            "md5sum", "sha1sum", "sha256sum", "xxd", "od", "strings", "nl", "tac", "column", "iconv", "ffprobe",
@@ -564,6 +572,11 @@ def usage_sum(usages):
             continue
         for k, v in c.items():
             s["$" + k] += v
+        s["#input"] += u.get("input_tokens", 0)          # priced token counts, for the effective rate per 1M tokens
+        s["#cache_write"] += u.get("cache_creation_input_tokens", 0)
+        s["#cache_read"] += u.get("cache_read_input_tokens", 0)
+        s["#output"] += u.get("output_tokens", 0)
+        s["#thinking"] += (u.get("output_tokens_details") or {}).get("thinking_tokens", 0)
         s["$total"] += c["input"] + c["cache_write"] + c["cache_read"] + c["output"]
     return s
 
@@ -812,14 +825,17 @@ def render_stats(turns, agents=()):
 
     md += render_errors(turns, agents)
 
-    md += ["### Token usage", "", "| | Main agent | Subagents | Cost (≈) |", "|---|--:|--:|--:|"]
+    md += ["### Token usage", "", "| | Main agent | Subagents | Cost (≈) | Rate per 1M tokens (≈) |", "|---|--:|--:|--:|--:|"]
     for key, label in [("calls", "API responses"), ("input", "Input (uncached)"), ("cache_write", "Cache write"),
                        ("cache_read", "Cache read"), ("output", "Output"), ("thinking", "… of which thinking")]:
         cost = fmt_eur(main["$" + key] + side["$" + key]) if key != "calls" else ""
-        md.append(f"| {label} | {fmt_n(main[key])} | {fmt_n(side[key]) if side['calls'] else '–'} | {cost} |")
-    md.append(f"| **Total** | | | **{fmt_eur(main['$total'] + side['$total'])}** |")
+        rate = fmt_rate(main["$" + key] + side["$" + key], main["#" + key] + side["#" + key]) if key != "calls" else ""
+        md.append(f"| {label} | {fmt_n(main[key])} | {fmt_n(side[key]) if side['calls'] else '–'} | {cost} | {rate} |")
+    md.append(f"| **Total** | | | **{fmt_eur(main['$total'] + side['$total'])}** | |")
     md += ["", "_Input, cache write and cache read together are the context sent to the model on each call, summed over all calls. "
-           f"Costs: list API prices for these raw tokens, converted at 1 € = {USD_PER_EUR} $; not what a subscription is billed._"]
+           f"Costs: list API prices for these raw tokens, converted at 1 € = {USD_PER_EUR} $; not what a subscription is billed. "
+           "Rate: cost ÷ tokens of the row, so with several models, cache lifetimes (5 min: 1.25× input, 1 h: 2× input) "
+           "or fast mode (2×) it is the weighted average._"]
     if main["unpriced"] + side["unpriced"]:
         n_up = main["unpriced"] + side["unpriced"]
         md.append(f"_{n_up} response{'s' if n_up != 1 else ''} from models without a known price {'are' if n_up != 1 else 'is'} not included in the cost._")
