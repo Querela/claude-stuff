@@ -80,6 +80,17 @@ The `.jsonl` files contain everything from the session, including local paths an
 
 Without `out.md`, the output is written next to the `.jsonl`. Subagent logs are read from the folder with the same name as the `.jsonl` (as the hook writes it), or else from the session's folder in `~/.claude/projects/`.
 
+### Re-exporting all sessions of a project
+
+After changing `export-session.py`, regenerate every Markdown file of a project by passing its sessions folder instead of a single log. Use the same options as your hook command (in particular the mask paths), so the output matches what the hook writes:
+
+```bash
+cd ~/path/to/project
+/usr/bin/python3 ~/.claude/hooks/export-session.py --mask-path ~/work .ai/sessions
+```
+
+This re-renders each `*.jsonl` directly in that folder into the `.md` next to it. It does not copy anything from `~/.claude/projects/`, so it uses the logs as they were last exported. A log that fails is reported and skipped, and the exit code is then 1.
+
 | Option | Default | Effect |
 |---|---|---|
 | `--full` | off | Work log with each tool call's input and output (cut at 1,500 characters) and any visible thinking |

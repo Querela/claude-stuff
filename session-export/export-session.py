@@ -1026,7 +1026,7 @@ def hook():
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description="Export a Claude Code session log as Markdown (hook mode without arguments).")
-    ap.add_argument("src", nargs="?", help="session .jsonl; omit to run as hook (JSON on stdin)")
+    ap.add_argument("src", nargs="?", help="session .jsonl, or a folder (e.g. .ai/sessions) to re-export every .jsonl in it; omit to run as hook (JSON on stdin)")
     ap.add_argument("out", nargs="?", help="output .md (default: next to the .jsonl)")
     ap.add_argument("--full", action="store_true", help="work log with tool input/output and thinking")
     ap.add_argument("--commands", action="store_true", help="list executed shell commands below the file table")
@@ -1038,7 +1038,22 @@ if __name__ == "__main__":
     OPTS.update(full=a.full, commands=a.commands)
     MASK.update(on=a.mask or bool(a.mask_path), paths=a.mask_path, **{"as": a.mask_as})
     USD_PER_EUR = a.usd_per_eur
-    if a.src:
+    if a.src and os.path.isdir(a.src):
+        # re-export every session log in a folder such as <project>/.ai/sessions/
+        if a.out:
+            ap.error("out cannot be given when src is a folder")
+        logs = sorted(glob.glob(os.path.join(a.src, "*.jsonl")))
+        failed = 0
+        for log in logs:
+            try:
+                render(log, os.path.splitext(log)[0] + ".md")
+                print(f"ok      {os.path.basename(log)}")
+            except Exception as e:   # keep going; one broken log shouldn't stop the rest
+                failed += 1
+                print(f"FAILED  {os.path.basename(log)}: {type(e).__name__}: {e}", file=sys.stderr)
+        print(f"{len(logs) - failed} of {len(logs)} sessions re-exported")
+        sys.exit(1 if failed else 0)
+    elif a.src:
         render(a.src, a.out or os.path.splitext(a.src)[0] + ".md")
     else:
         hook()

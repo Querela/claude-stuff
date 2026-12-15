@@ -2,6 +2,9 @@
 
 Project: `<masked>/video-summary` · raw log: `2026-12-10_1230_8b3e8be5_session-log-export.jsonl`
 
+Turns: [1](#-turn-1--2026-12-10-1129-utc)  
+Jump to: [📊 Statistics](#-statistics)
+
 ## 🧑 Turn 1 · 2026-12-10 11:29 UTC
 
 _📄 Opened in IDE: `<masked>/video-summary/.gitignore`_
@@ -58,11 +61,13 @@ Next, I'll pipe-test it with a fake hook payload that points at this session's r
 
 | File | R | W | X |
 |---|:-:|:-:|:-:|
-| `/tmp/claude-1000/-<masked>-video-summary/8b3e8be5-69f6-4029-868d-d91a54a98410/scratchpad/hooktest` |  | ≈ |  |
-| `/tmp/claude-1000/-<masked>-video-summary/8b3e8be5-69f6-4029-868d-d91a54a98410/scratchpad/progress.log` | ≈ |  |  |
+| **Claude (~/.claude)** (3) | | | |
 | `~/.claude/hooks/export-session.py` | ≈ | ✓ | ≈ |
 | `~/.claude/settings.json` | ≈ | ≈ |  |
 | `~/.claude/settings.json.bak` | ≈ | ≈ |  |
+| **Temporary (/tmp)** (2) | | | |
+| `/tmp/claude-1000/-<masked>-video-summary/8b3e8be5-69f6-4029-868d-d91a54a98410/scratchpad/hooktest` |  | ≈ |  |
+| `/tmp/claude-1000/-<masked>-video-summary/8b3e8be5-69f6-4029-868d-d91a54a98410/scratchpad/progress.log` | ≈ |  |  |
 
 <sub>✓ via Claude's file tools · ≈ inferred from a shell command</sub>
 
@@ -76,21 +81,21 @@ Next, I'll pipe-test it with a fake hook payload that points at this session's r
 - Models: claude-opus-5-5 (7 API responses)
 - Tool calls: 6 (0 failed)
 - Thinking blocks: 7
-- API errors: 0
+- API errors: 0 retried, 0 ended a turn
 
 ### Token usage
 
-| | Main agent | Subagents | Cost (≈) |
-|---|--:|--:|--:|
-| API responses | 7 | – |  |
-| Input (uncached) | 18 | – | 0,0001€ |
-| Cache write | 105 734 | – | 0,7792€ |
-| Cache read | 2 183 205 | – | 0,4022€ |
-| Output | 5 134 | – | 0,0946€ |
-| … of which thinking | 1 348 | – | 0,0248€ |
-| **Total** | | | **1,2762€** |
+| | Main agent | Subagents | Cost (≈) | Rate per 1M tokens (≈) |
+|---|--:|--:|--:|--:|
+| API responses | 7 | – |  |  |
+| Input (uncached) | 18 | – | 0,0001€ | 3,68€ |
+| Cache write | 105 734 | – | 0,7792€ | 7,37€ |
+| Cache read | 2 183 205 | – | 0,4022€ | 0,18€ |
+| Output | 5 134 | – | 0,0946€ | 18,42€ |
+| … of which thinking | 1 348 | – | 0,0248€ | 18,42€ |
+| **Total** | | | **1,2762€** | |
 
-_Input, cache write and cache read together are the context sent to the model on each call, summed over all calls. Costs: list API prices for these raw tokens, converted at 1 € = 1.0855 $; not what a subscription is billed._
+_Input, cache write and cache read together are the context sent to the model on each call, summed over all calls. Costs: list API prices for these raw tokens, converted at 1 € = 1.0855 $; not what a subscription is billed. Rate: cost ÷ tokens of the row, so with several models, cache lifetimes (5 min: 1.25× input, 1 h: 2× input) or fast mode (2×) it is the weighted average._
 
 ### Tool usage
 
@@ -104,11 +109,13 @@ _Input, cache write and cache read together are the context sent to the model on
 
 | File | R | W | X |
 |---|:-:|:-:|:-:|
-| `/tmp/claude-1000/-<masked>-video-summary/8b3e8be5-69f6-4029-868d-d91a54a98410/scratchpad/hooktest` |  | ≈ |  |
-| `/tmp/claude-1000/-<masked>-video-summary/8b3e8be5-69f6-4029-868d-d91a54a98410/scratchpad/progress.log` | ≈ |  |  |
+| **Claude (~/.claude)** (3) | | | |
 | `~/.claude/hooks/export-session.py` | ≈ | ✓ | ≈ |
 | `~/.claude/settings.json` | ≈ | ≈ |  |
 | `~/.claude/settings.json.bak` | ≈ | ≈ |  |
+| **Temporary (/tmp)** (2) | | | |
+| `/tmp/claude-1000/-<masked>-video-summary/8b3e8be5-69f6-4029-868d-d91a54a98410/scratchpad/hooktest` |  | ≈ |  |
+| `/tmp/claude-1000/-<masked>-video-summary/8b3e8be5-69f6-4029-868d-d91a54a98410/scratchpad/progress.log` | ≈ |  |  |
 
 <sub>✓ via Claude's file tools · ≈ inferred from a shell command</sub>
 
