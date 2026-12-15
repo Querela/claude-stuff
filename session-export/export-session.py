@@ -922,6 +922,44 @@ def project_of(src):
     return None
 
 
+def heading_slug(title):
+    """The id GitHub (github-slugger) and GitLab (comrak) give a heading: lowercase, punctuation and emoji dropped, spaces to '-'."""
+    t = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", title)   # [text](url) -> text
+    t = re.sub(r"<[^>]+>", "", t).strip().lower()
+    return "".join(ch for ch in t if ch.isalnum() or ch in "-_ ").replace(" ", "-")
+
+
+def resolve_anchors(text):
+    """Turn the `<a id="x"></a>` markers placed before headings into links to the heading's own id.
+    GitLab strips ids from raw HTML anchors, so `#x` links only work if they target the generated heading ids."""
+    out, ids, seen, pending, fence_ = [], {}, {}, None, None
+    lines = text.split("\n")
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        m = re.match(r" {0,3}(`{3,}|~{3,})", line)
+        if fence_:
+            if m and m.group(1)[0] == fence_[0] and len(m.group(1)) >= len(fence_) and not line.strip(fence_[0] + " "):
+                fence_ = None
+        elif m:
+            fence_ = m.group(1)
+        elif (a := re.fullmatch(r'<a id="([^"]+)"></a>', line)):
+            pending = a.group(1)
+            i += 2 if i + 1 < len(lines) and not lines[i + 1].strip() else 1
+            continue
+        elif (h := re.match(r" {0,3}#{1,6}(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$", line)):
+            base = slug = heading_slug(h.group(1) or "")
+            while slug in seen:   # github-slugger's de-duplication: x, x-1, x-2, ...
+                seen[base] += 1
+                slug = f"{base}-{seen[base]}"
+            seen[slug] = 0
+            if pending:
+                ids[pending], pending = slug, None
+        out.append(line)
+        i += 1
+    return re.sub(r"\]\(#([^)\s]+)\)", lambda m: f"](#{ids.get(m.group(1), m.group(1))})", "\n".join(out))
+
+
 def render(src, out, project=None, sidecar=None):
     project = project or project_of(src)
     ROOT["path"] = project or ""
@@ -944,7 +982,7 @@ def render(src, out, project=None, sidecar=None):
     if turns:
         md += render_stats(turns, agents)
     with open(out, "w", encoding="utf-8") as f:
-        f.write(path_masker(project)("\n".join(md)))
+        f.write(resolve_anchors(path_masker(project)("\n".join(md))))
 
 
 # ---------------------------------------------------------------- entry points
