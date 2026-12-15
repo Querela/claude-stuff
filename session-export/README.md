@@ -12,7 +12,7 @@ The files are overwritten on each run, so they always hold the latest state of t
 
 ## The Markdown file
 
-Below the title, a line links to every turn (⛔ marks turns that ended with an API error) and to the sections at the end.
+Below the title, a line links to every turn and to the sections at the end. Marks after a turn number: 🔔 the turn was started by task notifications (background jobs, monitors) rather than a prompt, 🗜 the context was compacted, ⛔ the turn ended with an API error. The turn headings use the same icons (🧑 for a prompt by the user).
 
 For each turn, the file shows:
 
@@ -31,7 +31,7 @@ If the session started subagents, a **Subagents** section follows the turns. Sub
 
 A statistics section closes the file:
 
-- Number of turns, time span, models, tool calls, thinking blocks and API errors
+- Number of turns (and how many were started by task notifications), time span, models, tool calls, context compactions, thinking blocks and API errors; counts that are zero (failed tool calls, compactions, API errors) are left out
 - An **API errors** table, if there were any, with one row per reason (for example `usage_limit_reached` or `Connection error (ENOTFOUND)`). It shows how often each error ended a turn (⛔), ended a subagent, or was retried automatically (⚠️), with links to the turns and workflow runs where it happened
 - Token usage of the main agent and of the subagents, with the estimated cost of each category
 - A per-model table, shown only when the session used more than one model

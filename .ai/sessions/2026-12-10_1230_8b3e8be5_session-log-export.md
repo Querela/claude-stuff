@@ -79,9 +79,8 @@ Next, I'll pipe-test it with a fake hook payload that points at this session's r
 
 - Turns: 1, from 2026-12-10 11:29 to 2026-12-10 11:30 UTC (0m 54s)
 - Models: claude-opus-5-5 (7 API responses)
-- Tool calls: 6 (0 failed)
+- Tool calls: 6
 - Thinking blocks: 7
-- API errors: 0 retried, 0 ended a turn
 
 ### Token usage
 

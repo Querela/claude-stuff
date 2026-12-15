@@ -204,10 +204,15 @@ def prompt_text(e):
 
 def new_turn(e):
     prompt = prompt_text(e)
+    # Who started the turn: the user, task notifications only (background jobs, monitors), or a compaction.
+    kind = "user"
+    if re.sub(r"^🔔 _Task notification:_.*$", "", prompt, flags=re.M).strip() == "" and prompt:
+        kind = "notification"
     if e.get("isCompactSummary"):
+        kind = "compact"
         prompt = ("_🗜 Context was compacted; Claude continues from a summary._\n\n"
                   "<details><summary>Compaction summary</summary>\n\n" + prompt + "\n\n</details>")
-    return {"ts": e.get("timestamp", ""), "end": e.get("timestamp", ""), "prompt": prompt, "items": [],
+    return {"ts": e.get("timestamp", ""), "end": e.get("timestamp", ""), "prompt": prompt, "kind": kind, "items": [],
             "tools": OrderedDict(), "usage": {}, "thinking": 0, "files": OrderedDict(), "errors": [], "failed": "", "failed_code": "",
             "launches": []}
 
@@ -627,13 +632,16 @@ def subagent_note(agents):
             + f", see [Subagents](#{group_anchor(agents[0])}))")
 
 
+TURN_ICON = {"user": "🧑", "notification": "🔔", "compact": "🗜"}
+
+
 def render_turn(n, turn):
     answer, log = split_answer(turn["items"])
     calls = [it[1] for it in turn["items"] if it[0] == "tool"]
     s = usage_sum(turn["usage"].values())
     start, end = parse_ts(turn["ts"]), parse_ts(turn["end"])
     ts = turn["ts"][:16].replace("T", " ")
-    md = [f'<a id="turn-{n}"></a>', "", f"## 🧑 Turn {n} · {ts} UTC", "", turn["prompt"], ""]
+    md = [f'<a id="turn-{n}"></a>', "", f"## {TURN_ICON[turn['kind']]} Turn {n} · {ts} UTC", "", turn["prompt"], ""]
 
     meta = [f"⏱ {fmt_dur((end - start).total_seconds())}" if start and end else "",
             f"🔧 {len(calls)} tool calls" if calls else "", f"💭 {turn['thinking']} thinking" if turn["thinking"] else "",
@@ -811,13 +819,21 @@ def render_stats(turns, agents=()):
     start, end = parse_ts(turns[0]["ts"]), parse_ts(turns[-1]["end"])
 
     md = ['<a id="statistics"></a>', "", "## 📊 Statistics", ""]
-    md += [f"- Turns: {len(turns)}" + (f", from {turns[0]['ts'][:16].replace('T', ' ')} to {turns[-1]['end'][:16].replace('T', ' ')} UTC ({fmt_dur((end - start).total_seconds())})" if start and end else ""),
+    n_note = sum(t["kind"] == "notification" for t in turns)
+    md += [f"- Turns: {len(turns)}" + (f" ({n_note} started by task notifications)" if n_note else "") + (f", from {turns[0]['ts'][:16].replace('T', ' ')} to {turns[-1]['end'][:16].replace('T', ' ')} UTC ({fmt_dur((end - start).total_seconds())})" if start and end else ""),
            f"- Models: " + ", ".join(f"{m} ({c} API responses)" for m, c in models.most_common()),
-           f"- Tool calls: {sum(tools.values())} ({sum(errors.values())} failed)",
-           f"- Thinking blocks: {sum(t['thinking'] for t in turns)}",
-           ("- [API errors](#api-errors): " if any(t["failed"] or t["errors"] for t in turns) or any(a["state"] == "error" or a["retries"] for a in agents) else "- API errors: ")
-           + f"{sum(len(t['errors']) for t in turns)} retried, {sum(bool(t['failed']) for t in turns)} ended a turn"
-           + (f", {sum(a['state'] == 'error' for a in agents)} ended a subagent" if any(a['state'] == 'error' for a in agents) else ""), ""]
+           f"- Tool calls: {sum(tools.values())}" + (f" ({sum(errors.values())} failed)" if sum(errors.values()) else ""),
+           f"- Thinking blocks: {sum(t['thinking'] for t in turns)}", ""]
+    n_compact = sum(t["kind"] == "compact" for t in turns)
+    if n_compact:
+        md.insert(-2, f"- Context compactions: {n_compact}")
+    # Only the non-zero API error counts; no line at all without errors.
+    api = [f"{n} {what}" for n, what in [(sum(len(t["errors"]) for t in turns), "retried"),
+                                         (sum(bool(t["failed"]) for t in turns), "ended a turn"),
+                                         (sum(len(a["retries"]) for a in agents), "retried in subagents"),
+                                         (sum(a["state"] == "error" for a in agents), "ended a subagent")] if n]
+    if api:
+        md.insert(-1, "- [API errors](#api-errors): " + ", ".join(api))
     if agents:
         n_runs = len({a["run"] for a in agents if a["run"]})
         md.insert(-1, f"- Subagents: {len(agents)}" + (f" in {n_runs} workflow run{'s' if n_runs != 1 else ''}" if n_runs else "")
@@ -970,7 +986,7 @@ def render(src, out, project=None, sidecar=None):
           f"Project: `{project}` · raw log: `{os.path.basename(src)}`", ""]
     agents = parse_subagents(sidecar or find_sidecar(src, sid), turns) if turns else []
     if turns:
-        jump = [f"[{i}](#turn-{i})" + (" ⛔" if t["failed"] else "") for i, t in enumerate(turns, 1)]
+        jump = [f"[{i}](#turn-{i})" + (f" {TURN_ICON[t['kind']]}" if t["kind"] != "user" else "") + (" ⛔" if t["failed"] else "") for i, t in enumerate(turns, 1)]
         sections = ["[🤖 Subagents](#subagents)"] * bool(agents) + ["[📊 Statistics](#statistics)"]
         if any(t["failed"] or t["errors"] for t in turns) or any(a["state"] == "error" or a["retries"] for a in agents):
             sections.append("[API errors](#api-errors)")
