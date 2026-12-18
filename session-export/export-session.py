@@ -212,7 +212,9 @@ def new_turn(e):
         kind = "compact"
         prompt = ("_🗜 Context was compacted; Claude continues from a summary._\n\n"
                   "<details><summary>Compaction summary</summary>\n\n" + prompt + "\n\n</details>")
-    return {"ts": e.get("timestamp", ""), "end": e.get("timestamp", ""), "prompt": prompt, "kind": kind, "items": [],
+    # Plan mode is recorded on the prompt record; it applies to any kind of turn.
+    plan = e.get("permissionMode") == "plan"
+    return {"ts": e.get("timestamp", ""), "end": e.get("timestamp", ""), "prompt": prompt, "kind": kind, "plan": plan, "items": [],
             "tools": OrderedDict(), "usage": {}, "thinking": 0, "files": OrderedDict(), "errors": [], "failed": "", "failed_code": "",
             "launches": []}
 
@@ -633,6 +635,7 @@ def subagent_note(agents):
 
 
 TURN_ICON = {"user": "🧑", "notification": "🔔", "compact": "🗜"}
+PLAN_ICON = "📋"
 
 
 def render_turn(n, turn):
@@ -641,7 +644,7 @@ def render_turn(n, turn):
     s = usage_sum(turn["usage"].values())
     start, end = parse_ts(turn["ts"]), parse_ts(turn["end"])
     ts = turn["ts"][:16].replace("T", " ")
-    md = [f'<a id="turn-{n}"></a>', "", f"## {TURN_ICON[turn['kind']]} Turn {n} · {ts} UTC", "", turn["prompt"], ""]
+    md = [f'<a id="turn-{n}"></a>', "", f"## {TURN_ICON[turn['kind']]} Turn {n} · {ts} UTC" + (f" · {PLAN_ICON} plan mode" if turn.get("plan") else ""), "", turn["prompt"], ""]
 
     meta = [f"⏱ {fmt_dur((end - start).total_seconds())}" if start and end else "",
             f"🔧 {len(calls)} tool calls" if calls else "", f"💭 {turn['thinking']} thinking" if turn["thinking"] else "",
@@ -827,6 +830,9 @@ def render_stats(turns, agents=()):
     n_compact = sum(t["kind"] == "compact" for t in turns)
     if n_compact:
         md.insert(-2, f"- Context compactions: {n_compact}")
+    n_plan = sum(bool(t.get("plan")) for t in turns)
+    if n_plan:
+        md.insert(-2, f"- Turns in plan mode: {n_plan}")
     # Only the non-zero API error counts; no line at all without errors.
     api = [f"{n} {what}" for n, what in [(sum(len(t["errors"]) for t in turns), "retried"),
                                          (sum(bool(t["failed"]) for t in turns), "ended a turn"),
@@ -886,7 +892,7 @@ def render_stats(turns, agents=()):
             p = re.sub(r"\s+", " ", p.replace("_Task notification:_", "Task notification:").replace("_🗜", "🗜").replace("summary._", "summary.")).strip()
             p = html.escape(p[:70] + ("…" if len(p) > 70 else ""), quote=False).replace("|", "\\|")
             ts_ = usage_sum(t["usage"].values())
-            md.append(f"| [{i}](#turn-{i}){' ⛔' if t['failed'] else ''} | {t['ts'][11:16]} | {p} | {len(t['tools'])} | {t['thinking']} | {fmt_n(ts_['output'])} | {fmt_eur(ts_['$total'])} |"
+            md.append(f"| [{i}](#turn-{i}){' ' + PLAN_ICON if t.get('plan') else ''}{' ⛔' if t['failed'] else ''} | {t['ts'][11:16]} | {p} | {len(t['tools'])} | {t['thinking']} | {fmt_n(ts_['output'])} | {fmt_eur(ts_['$total'])} |"
                       + (f" {len(t['subagents']) or ''} | {fmt_eur(usage_sum(v for a in t['subagents'] for v in a['usage'].values())['$total']) if t['subagents'] else ''} |" if agents else ""))
         md += [""]
 
@@ -986,7 +992,7 @@ def render(src, out, project=None, sidecar=None):
           f"Project: `{project}` · raw log: `{os.path.basename(src)}`", ""]
     agents = parse_subagents(sidecar or find_sidecar(src, sid), turns) if turns else []
     if turns:
-        jump = [f"[{i}](#turn-{i})" + (f" {TURN_ICON[t['kind']]}" if t["kind"] != "user" else "") + (" ⛔" if t["failed"] else "") for i, t in enumerate(turns, 1)]
+        jump = [f"[{i}](#turn-{i})" + (f" {TURN_ICON[t['kind']]}" if t["kind"] != "user" else "") + (f" {PLAN_ICON}" if t.get("plan") else "") + (" ⛔" if t["failed"] else "") for i, t in enumerate(turns, 1)]
         sections = ["[🤖 Subagents](#subagents)"] * bool(agents) + ["[📊 Statistics](#statistics)"]
         if any(t["failed"] or t["errors"] for t in turns) or any(a["state"] == "error" or a["retries"] for a in agents):
             sections.append("[API errors](#api-errors)")
