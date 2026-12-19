@@ -131,6 +131,7 @@ Only the Markdown is masked. The `.jsonl` files stay unchanged, so they can be r
 
 These constants are at the top of `export-session.py`:
 
+- `PRICES` (with `LONG_PROMPT` and `USD_PER_EUR`) is copied in [activity/pricing.py](../activity/pricing.py); change both. The activity script warns when they differ.
 - `PRICES` holds the USD price per million tokens for input, output and cache reads, matched by the longest model-ID prefix. Add new models here; responses from unknown models are left out of the cost, with a note.
 - `USD_PER_EUR` is the default exchange rate (the ECB reference rate on 2026-12-10).
 - `OUT_LIMIT` and `IN_LIMIT` set how much tool output and input `--full` shows.
